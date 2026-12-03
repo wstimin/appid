@@ -30,6 +30,7 @@ async function api(url, { method = 'GET', data, token } = {}) {
   return result;
 }
 const clock = value => new Date(value).toLocaleTimeString('zh-CN', { hour12: false });
+const remaining = (until,time=Date.now()) => {const seconds=Math.max(0,Math.ceil((until-time)/1000));return `${Math.floor(seconds/60)} 分 ${String(seconds%60).padStart(2,'0')} 秒`;};
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
 document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', () => copy($(button.dataset.copy).value)));
 document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('close', () => {
@@ -38,7 +39,8 @@ document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('c
 }));
 
 if (document.body.dataset.page === 'admin') {
-  let accounts = [], pendingAction, passwordAccount;
+  let accounts = [], pendingAction, passwordAccount,profileAccount;
+  try{const remembered=localStorage.getItem('desk-admin-name');if(remembered){$('username').value=remembered;$('remember-login').checked=true;}}catch{}
   function showLogin() {
     $('loading').hidden = true; $('admin-view').hidden = true; $('login-view').hidden = false;
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
@@ -56,7 +58,7 @@ if (document.body.dataset.page === 'admin') {
         : '<div class="empty"><span class="empty-symbol">▦</span><h3>添加你的第一个账号</h3><p>连接接收号码，生成专用链接，<br>朋友就可以在网页自行查看验证码。</p><button class="secondary" id="empty-add">添加账号</button></div>';
       $('empty-add')?.addEventListener('click', openCreate); return;
     }
-    $('account-list').innerHTML = `<div class="table-scroll"><table><thead><tr><th>账号</th><th>接收号码</th><th>状态</th><th>首页展示</th><th>操作</th></tr></thead><tbody>${filtered.map(a => `<tr><td><strong>${esc(a.name)}</strong><small>${esc(a.appleId)}</small></td><td>${esc(a.phone)}</td><td><span class="state-badge ${a.enabled ? '' : 'disabled'}">${a.enabled ? '已启用' : '已停用'}</span></td><td><button class="toggle" role="switch" aria-checked="${a.listed}" aria-label="${esc(a.name)} 首页展示" data-action="listing" data-id="${a.id}"></button></td><td><div class="row-actions"><button class="text-button" data-action="config" data-id="${a.id}">配置</button><button class="text-button" data-action="password" data-id="${a.id}">编辑密码</button><button class="text-button more-button" data-action="more" data-id="${a.id}" aria-label="${esc(a.name)} 更多操作">更多 ···</button></div></td></tr>`).join('')}</tbody></table></div>`;
+    $('account-list').innerHTML = `<div class="table-scroll"><table><thead><tr><th>账号</th><th>接收号码</th><th>状态 / 占用</th><th>收费设置</th><th>首页展示</th><th>操作</th></tr></thead><tbody>${filtered.map(a => `<tr><td><strong>${esc(a.name)}</strong><small>${esc(a.appleId)}</small></td><td>${esc(a.phone)}</td><td><span class="state-badge ${a.enabled ? '' : 'disabled'}">${a.enabled ? a.usage?'使用中':'正常可用' : '已停用'}</span>${a.usage?`<small data-admin-until="${a.usage.until}">${a.usage.kind==='reserved'?'付款预留 · ':''}${remaining(a.usage.until)}</small>`:''}</td><td><span class="billing-label">${a.isFree?'免费':`¥${esc(a.amount)}`}</span><small>支付开启时生效</small></td><td><button class="toggle" role="switch" aria-checked="${a.listed}" aria-label="${esc(a.name)} 首页展示" data-action="listing" data-id="${a.id}"></button></td><td><div class="row-actions"><button class="text-button" data-action="profile" data-id="${a.id}">介绍与价格</button><button class="text-button" data-action="config" data-id="${a.id}">手机配置</button><button class="text-button" data-action="password" data-id="${a.id}">编辑密码</button><button class="text-button more-button" data-action="more" data-id="${a.id}" aria-label="${esc(a.name)} 更多操作">更多 ···</button></div></td></tr>`).join('')}</tbody></table></div>`;
   }
   async function load() {
     try {
@@ -69,7 +71,7 @@ if (document.body.dataset.page === 'admin') {
       return false;
     }
   }
-  function openCreate() { $('create-form').reset(); $('create-error').textContent = ''; $('create-dialog').showModal(); }
+  async function openCreate() { $('create-form').reset();$('new-profile-price-row').hidden=false; $('create-error').textContent = '';try{const settings=await api('/api/admin/commerce');$('new-profile-amount').value=settings.payment.amount;$('create-dialog').showModal();}catch(error){toast(error.message);} }
   function share(url) { $('share-url').value = url; $('share-dialog').showModal(); }
   function confirm(title, message, action) {
     $('confirm-title').textContent = title; $('confirm-body').textContent = message; $('confirm-error').textContent = '';
@@ -77,7 +79,7 @@ if (document.body.dataset.page === 'admin') {
   }
   $('login-form').addEventListener('submit', async event => {
     event.preventDefault(); const button = event.submitter; button.disabled = true; $('login-error').textContent = '';
-    try { await api('/api/login', { method: 'POST', data: { username:$('username').value,password: $('password').value,loginPath:location.pathname } }); $('password').value = ''; if(await load()) {renderUpdates(await api('/api/admin/updates'));checkUpdates(true);} }
+    try { await api('/api/login', { method: 'POST', data: { username:$('username').value,password: $('password').value,remember:$('remember-login').checked,loginPath:location.pathname } });try{if($('remember-login').checked)localStorage.setItem('desk-admin-name',$('username').value);else localStorage.removeItem('desk-admin-name');}catch{} $('password').value = ''; if(await load()) {renderUpdates(await api('/api/admin/updates'));checkUpdates(true);} }
     catch (error) { $('login-error').textContent = error.message; }
     finally { button.disabled = false; }
   });
@@ -111,12 +113,20 @@ if (document.body.dataset.page === 'admin') {
     event.preventDefault(); const button = event.submitter; button.disabled = true; $('create-error').textContent = '';
     try {
       const data = Object.fromEntries(new FormData(event.target)); data.listed = event.target.elements.listed.checked;
+      data.isFree=data.billing==='free';delete data.billing;
       const result = await api('/api/admin/accounts', { method: 'POST', data });
       $('create-dialog').close(); await load(); share(result.shareUrl);
     } catch (error) { $('create-error').textContent = error.message; }
     finally { button.disabled = false; }
   });
   $('visit-share').addEventListener('click', () => window.open($('share-url').value, '_blank', 'noopener,noreferrer'));
+  for(const prefix of ['new-profile','edit-profile'])$(prefix+'-billing').addEventListener('change',()=>{$(prefix+'-price-row').hidden=$(prefix+'-billing').value==='free';});
+  $('profile-form').addEventListener('submit',async event=>{
+    event.preventDefault();const button=event.submitter;button.disabled=true;$('profile-error').textContent='';
+    try{const data=Object.fromEntries(new FormData(event.target));data.isFree=data.billing==='free';delete data.billing;await api(`/api/admin/accounts/${profileAccount}/profile`,{method:'POST',data});$('profile-dialog').close();await load();toast('账号介绍与价格已保存');}catch(error){$('profile-error').textContent=error.message;}finally{button.disabled=false;}
+  });
+  setInterval(()=>{if(!document.hidden&&!$('admin-view').hidden)load();},15000);
+  setInterval(()=>{for(const el of document.querySelectorAll('[data-admin-until]'))el.textContent=remaining(Number(el.dataset.adminUntil));},1000);
   $('password-edit-form').addEventListener('submit', async event => {
     event.preventDefault(); const button = event.submitter; button.disabled = true; $('password-edit-error').textContent = '';
     try {
@@ -137,8 +147,12 @@ if (document.body.dataset.page === 'admin') {
     const base = `/api/admin/accounts/${account.id}`;
     if (button.dataset.action === 'more') {
       $('more-title').textContent = account.name;
-      $('more-actions').innerHTML = `<button data-action="rotate" data-id="${account.id}">重置专用取码链接</button><button data-action="toggle" data-id="${account.id}">${account.enabled ? '停用接收通道' : '启用接收通道'}</button><button data-action="delete" data-id="${account.id}">删除账号</button>`;
+      $('more-actions').innerHTML = `${account.usage?`<button data-action="release" data-id="${account.id}">释放当前占用</button>`:''}<button data-action="rotate" data-id="${account.id}">重置专用取码链接</button><button data-action="toggle" data-id="${account.id}">${account.enabled ? '停用接收通道' : '启用接收通道'}</button><button data-action="delete" data-id="${account.id}">删除账号</button>`;
       $('more-dialog').showModal();
+    } else if(button.dataset.action==='profile'){
+      profileAccount=account.id;$('profile-title').textContent=account.name+' · 介绍与价格';$('edit-profile-description').value=account.description;$('edit-profile-apps').value=account.apps;$('edit-profile-billing').value=account.isFree?'free':'paid';$('edit-profile-amount').value=account.amount;$('edit-profile-price-row').hidden=account.isFree;$('profile-error').textContent='';$('profile-dialog').showModal();
+    } else if(button.dataset.action==='release'){
+      $('more-dialog').close();confirm('释放当前占用？','当前查看及付费授权将立即结束。该账号恢复可用，已清除的验证码不会恢复。',async()=>{await api(`${base}/release`,{method:'POST',data:{}});$('confirm-dialog').close();await load();toast('账号已恢复可用');});
     } else if (button.dataset.action === 'config') {
       button.disabled = true;
       try { const config = await api(`${base}/config`); $('hook-url').value = config.url; $('hook-secret').value = config.secret; $('config-caption').textContent = `${account.name} · 接收号码 ${account.phone}`; $('config-dialog').showModal(); }
@@ -263,7 +277,7 @@ if (document.body.dataset.page === 'admin') {
   setInterval(() => { if (!document.hidden && !$('admin-view').hidden && !document.querySelector('dialog[open]')) load(); }, 15000);
 } else if (document.body.dataset.page === 'home') {
   let catalog = [], selected, challengeId = '';
-  let paymentConfig={enabled:false},paymentOrder=null,paymentPoll,returnHandled=false;
+  let paymentConfig={enabled:false},paymentOrder=null,paymentPoll,returnHandled=false,catalogOffset=0,catalogLoading=false;
   let access, currentCode, pollTimer, countdownTimer, modalEpoch = 0, codeBusy = false, revealing = false;
   const stopCode = () => { clearInterval(pollTimer); pollTimer = null; };
   function wipeCode(message) {
@@ -278,25 +292,32 @@ if (document.body.dataset.page === 'admin') {
   }
   function renderCatalog() {
     const term = $('catalog-search').value.trim().toLowerCase();
-    const filtered = catalog.filter(a => a.name.toLowerCase().includes(term));
+    const filtered = catalog.filter(a => [a.name,a.description,a.apps].some(value=>(value||'').toLowerCase().includes(term)));
     $('catalog-count').textContent = catalog.length;
     if (!filtered.length) {
       $('catalog-grid').innerHTML = `<div class="catalog-empty"><span class="empty-symbol">${term ? '⌕' : '▦'}</span><h3>${term ? '没有找到匹配的账号' : '暂时还没有开放的账号'}</h3><p>${term ? '试试其他账号名称。' : '分享者添加并开放账号后，会显示在这里。'}</p></div>`; return;
     }
-    $('catalog-grid').innerHTML = filtered.map(a => `<article class="catalog-card" data-region="${region(a.name)}"><div class="catalog-card-top"><span class="region-mark">${region(a.name)}</span><h3>${esc(a.name)}</h3></div><p class="masked-account">${esc(a.maskedId)}</p><div class="catalog-privacy">${icon('lock')} ${paymentConfig.enabled?'支付解锁后查看完整信息':'验证后查看完整信息'}</div><button class="primary full" data-reveal="${a.id}">${paymentConfig.enabled&&!(a.paidUntil>Date.now())?`¥${esc(paymentConfig.amount)} · 支付解锁`:a.paidUntil>Date.now()&&paymentConfig.enabled?'已解锁 · 验证查看':'验证并查看'}</button><div class="catalog-meta premium-only"><span>${icon('phone')} 区域：${region(a.name)}</span><span>${icon('check')} ${paymentConfig.enabled?'解锁 30 分钟':'状态：可用'}</span></div></article>`).join('');
+    $('catalog-grid').innerHTML = filtered.map(a => {
+      const paid=paymentConfig.enabled&&(a.paymentRequired??!a.isFree),active=a.busyUntil>Date.now()+catalogOffset,busy=active&&!a.mine,unlocked=a.paidUntil>Date.now()+catalogOffset;
+      const apps=(a.apps||'').split('\n').filter(Boolean);
+      return `<article class="catalog-card ${busy?'account-busy':''}" data-region="${region(a.name)}"><div class="catalog-card-top"><span class="region-mark">${region(a.name)}</span><h3>${esc(a.name)}</h3><span class="account-billing ${paid?'':'is-free'}">${paid?`¥${esc(a.amount??paymentConfig.amount)}`:'免费'}</span></div><p class="masked-account">${esc(a.maskedId)}</p>${a.description?`<p class="catalog-description">${esc(a.description)}</p>`:''}${apps.length?`<div class="catalog-apps" aria-label="可下载的软件">${apps.slice(0,3).map(app=>`<span>${esc(app)}</span>`).join('')}${apps.length>3?`<span>另有 ${apps.length-3} 款</span>`:''}</div>`:''}<div class="usage-status ${busy?'is-busy':''}">${active?`<span>${a.mine?'当前由你'+(a.usageKind==='reserved'?'预留':'使用'):a.usageKind==='reserved'?'付款预留中':'使用中'}</span><span data-busy-until="${a.busyUntil}">${remaining(a.busyUntil,Date.now()+catalogOffset)}</span>`:'<span>正常可用</span><span>'+ (paid?'解锁 30 分钟':'使用 10 分钟')+'</span>'}</div><button class="primary full" data-reveal="${a.id}">${busy?'查看介绍与等待时间':paid&&!unlocked?`¥${esc(a.amount??paymentConfig.amount)} · 支付解锁`:unlocked?'已解锁 · 验证查看':'验证并查看'}</button></article>`;
+    }).join('');
   }
   async function loadCatalog() {
+    if(catalogLoading)return;catalogLoading=true;
     $('refresh-catalog').disabled = true;
     try {
       let result;const initial=$('initial-catalog');
       if(initial){try{result=JSON.parse(initial.textContent);}catch{}initial.remove();}
-      result ||= await api('/api/catalog');catalog = result.accounts;paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
-      $('how-verify-title').textContent=paymentConfig.enabled?'支付解锁并验证':'输入图片验证码';$('how-verify-copy').textContent=paymentConfig.enabled?'支付解锁所选账号 30 分钟，再输入图片验证码。':'完成验证，在弹窗中复制账号与密码。';
+      result ||= await api('/api/catalog');catalog = result.accounts;catalogOffset=(result.serverTime||Date.now())-Date.now();paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
+      if(access&&result.serverTime>access.issuedAt){const current=catalog.find(a=>a.id===selected?.id);if(!current||!current.mine){$('account-dialog').close();toast('本次账号使用授权已结束，请重新选择账号');}}
+      if(selected&&$('account-dialog').open&&!$('busy-section').hidden){const current=catalog.find(a=>a.id===selected.id);if(current?.busy&&!current.mine)selected.busyUntil=current.busyUntil;else if(current)await openAccount(current,paymentOrder);}
+      $('how-verify-title').textContent=paymentConfig.enabled?'选择免费或付费账号':'输入图片验证码';$('how-verify-copy').textContent=paymentConfig.enabled?'免费账号直接验证；付费账号支付后独占 30 分钟。':'完成验证，在弹窗中复制账号与密码。';
       $('catalog-error').textContent = '';
       renderCatalog();if(!returnHandled){returnHandled=true;await resumePayment();}
       window.siteNotices=result.notices;window.dispatchEvent(new CustomEvent('site-notices',{detail:result.notices}));
     } catch(error) { if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('catalog-error').textContent = '账号列表加载失败，请点击刷新列表重试。'; $('catalog-grid').replaceChildren(); }
-    finally { $('refresh-catalog').disabled = false; }
+    finally { catalogLoading=false;$('refresh-catalog').disabled = false; }
   }
   async function mountChallenge(keepError = false) {
     const epoch = modalEpoch; challengeId = ''; $('captcha-answer').value = ''; $('reveal-account').disabled = true;
@@ -309,6 +330,7 @@ if (document.body.dataset.page === 'admin') {
     } catch (error) {
       if(epoch!==modalEpoch)return;
       if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();
+      if(error.errorCode==='ACCOUNT_BUSY'){await refreshBusy(epoch);return;}
       if(error.errorCode==='PAYMENT_REQUIRED'){
         try{const state=await api(`/api/accounts/${selected.id}/access`);if(epoch===modalEpoch&&state.paymentRequired){showPayment(state);return;}}catch(failure){if(epoch===modalEpoch)$('verify-error').textContent=failure.message;return;}
       }
@@ -342,7 +364,7 @@ if (document.body.dataset.page === 'admin') {
       $('credential-error').textContent = '';
     } catch (error) {
       if (epoch !== modalEpoch) return;
-      if (error.status === 404||error.status===402||error.status===403) {
+      if (error.status === 404||error.status===402||error.status===403||error.status===409) {
         stopCode(); wipeCode('查看权限已失效，请重新验证'); $('revealed-id').value = ''; $('revealed-password').value = ''; $('get-modal-code').disabled = true; access = null;
       } else { stopCode(); wipeCode('连接失败，请检查网络后重新获取'); }
       $('credential-error').textContent = error.message;
@@ -351,7 +373,9 @@ if (document.body.dataset.page === 'admin') {
   $('catalog-search').addEventListener('input', renderCatalog);
   $('refresh-catalog').addEventListener('click', loadCatalog);
   $('lock-portal').addEventListener('click',async()=>{try{await api('/api/portal/lock',{method:'POST',data:{}});location.reload();}catch(error){toast(error.message);}});
-  function showAccessSection(name){for(const section of ['payment','verify','credentials','access-loading'])$(section+'-section').hidden=section!==name;}
+  function showAccessSection(name){for(const section of ['payment','verify','credentials','access-loading','busy'])$(section+'-section').hidden=section!==name;}
+  function showBusy(state){selected.busyUntil=state.busyUntil;selected.mine=state.mine;showAccessSection('busy');$('busy-copy').textContent=`剩余 ${remaining(state.busyUntil,Date.now()+catalogOffset)}`;}
+  async function refreshBusy(epoch=modalEpoch){try{const state=await api(`/api/accounts/${selected.id}/access`);if(epoch!==modalEpoch)return;if(state.busy&&!state.mine)showBusy(state);else await openAccount(selected,paymentOrder);loadCatalog();}catch(error){if(epoch===modalEpoch)$('access-loading-error').textContent=error.message;}}
   function showPayment(state){
     showAccessSection('payment');$('account-price').textContent=state.amount;$('payment-status').textContent='';$('start-payment').disabled=false;$('start-payment').textContent='前往支付';$('check-payment').hidden=!paymentOrder;
     const labels={alipay:'支付宝',wxpay:'微信支付',qqpay:'QQ 钱包'};
@@ -359,27 +383,31 @@ if (document.body.dataset.page === 'admin') {
   }
   async function showVerification(state){
     clearInterval(paymentPoll);paymentPoll=null;showAccessSection('verify');
-    if(state.paidUntil){selected.paidUntil=state.paidUntil;renderCatalog();}
+    if(state.paidUntil){selected.paidUntil=state.paidUntil;renderCatalog();loadCatalog();}
     await mountChallenge();
   }
   async function openAccount(account,orderId=null){
     selected=account;clearModal();paymentOrder=orderId;$('dialog-account-name').textContent=account.name;$('credential-error').textContent='';$('get-modal-code').disabled=false;wipeCode('在 App Store 登录界面请求短信后，再点击获取。');
+    $('detail-description').textContent=account.description||'';const apps=(account.apps||'').split('\n').filter(Boolean);$('detail-apps').innerHTML=apps.map(app=>`<li>${esc(app)}</li>`).join('');$('detail-apps-wrap').hidden=!apps.length;$('account-details').hidden=!account.description&&!apps.length;
     showAccessSection('access-loading');$('access-loading-error').textContent='';
     if(!$('account-dialog').open)$('account-dialog').showModal();const epoch=modalEpoch;
-    if(!paymentConfig.enabled)return showVerification({});
+    if(!paymentConfig.enabled&&!account.busyUntil)return showVerification({});
     try{
       const state=await api(`/api/accounts/${account.id}/access`);if(epoch!==modalEpoch)return;
+      if(state.busy&&!state.mine){showBusy(state);if(orderId){checkPayment();paymentPoll=setInterval(()=>{if(!document.hidden)checkPayment();},3000);}return;}
       if(state.paymentRequired){showPayment(state);if(orderId){$('payment-status').textContent='正在查询支付结果…';checkPayment();paymentPoll=setInterval(()=>{if(!document.hidden)checkPayment();},2500);}}
       else await showVerification(state);
     }catch(error){if(epoch!==modalEpoch)return;if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('access-loading-error').textContent=error.message;}
   }
   $('retry-access').addEventListener('click',()=>{if(selected)openAccount(selected);});
+  $('retry-busy').addEventListener('click',()=>{if(selected)openAccount(selected,paymentOrder);});
   async function checkPayment(){
     if(!paymentOrder||!selected)return;const epoch=modalEpoch;
     try{
       const order=await api('/api/payments/orders/'+paymentOrder);if(epoch!==modalEpoch)return;
       if(order.status==='paid'&&order.paidUntil>order.serverTime){try{sessionStorage.removeItem('desk-pending-order');}catch{}await showVerification(order);}
-      else if(order.status==='paid'){clearInterval(paymentPoll);paymentPoll=null;paymentOrder=null;$('check-payment').hidden=true;$('payment-status').textContent='本次解锁已到期，可重新支付。';}
+      else if(order.waiting){$('payment-status').textContent='已确认付款，账号空闲后为你开启完整的 30 分钟。';if(!$('busy-section').hidden)$('busy-copy').textContent='已确认付款，等待当前占用结束后自动解锁 30 分钟。';}
+      else if(order.status==='paid'){clearInterval(paymentPoll);paymentPoll=null;paymentOrder=null;try{sessionStorage.removeItem('desk-pending-order');}catch{}$('check-payment').hidden=true;$('payment-status').textContent='本次解锁已到期，可重新支付。';}
       else $('payment-status').textContent='等待支付平台确认。已付款可点击“检查结果”，请勿重复付款。';
     }catch(error){if(epoch!==modalEpoch)return;$('payment-error').textContent=error.message;if(error.errorCode==='HOME_PASSWORD_REQUIRED')location.reload();}
   }
@@ -397,8 +425,9 @@ if (document.body.dataset.page === 'admin') {
       const order=await api('/api/payments/orders',{method:'POST',data:{accountId:selected.id,method:document.querySelector('input[name="checkoutMethod"]:checked')?.value}});if(epoch!==modalEpoch)return;
       if(order.alreadyPaid)return showVerification(order);
       paymentOrder=order.orderId;try{sessionStorage.setItem('desk-pending-order',order.orderId);}catch{}
+      if(order.waiting){$('payment-status').textContent='已确认付款，正在等待账号空闲。';paymentPoll=setInterval(checkPayment,3000);return;}
       $('check-payment').hidden=false;$('payment-status').textContent='正在前往易支付收银台…';location.assign(order.checkoutUrl);
-    }catch(error){if(epoch===modalEpoch)$('payment-error').textContent=error.message;}
+    }catch(error){if(epoch===modalEpoch){$('payment-error').textContent=error.message;if(error.errorCode==='ACCOUNT_BUSY')await refreshBusy(epoch);}}
     finally{if(epoch===modalEpoch)button.disabled=false;}
   });
   $('check-payment').addEventListener('click',checkPayment);
@@ -420,9 +449,10 @@ if (document.body.dataset.page === 'admin') {
     try {
       const result = await api(`/api/accounts/${selected.id}/reveal`, { method: 'POST', data: { challengeId, captchaAnswer: $('captcha-answer').value } });
       if (epoch !== modalEpoch) return;
-      access = { token: result.token, expiresAt: result.expiresAt, offset: result.serverTime - Date.now() };
+      access = { token: result.token, expiresAt: result.expiresAt, issuedAt:result.serverTime,offset: result.serverTime - Date.now() };
       $('revealed-id').value = result.appleId; $('revealed-password').value = result.accountPassword; $('revealed-note').textContent = result.note; $('revealed-note').hidden = !result.note;
       showAccessSection('credentials');$('paid-access-note').hidden=!result.paidUntil;$('paid-access-note').textContent=result.paidUntil?`本账号已解锁至 ${clock(result.paidUntil)}`:'';challengeId = ''; $('captcha-image').removeAttribute('src'); $('captcha-answer').value = '';
+      $('paid-access-note').hidden=false;$('paid-access-note').textContent=`${result.paidUntil?'付费解锁':'本次免费使用'}至 ${clock(result.usageUntil||result.expiresAt)} · 刷新不延长`;loadCatalog();
       countdownTimer = setInterval(tick, 250);
     } catch (error) { if (epoch === modalEpoch) { $('verify-error').textContent = error.message; await mountChallenge(true); } }
     finally { if (epoch === modalEpoch) { revealing = false; $('retry-challenge').disabled = false; $('refresh-image').disabled = false; } }
@@ -432,6 +462,13 @@ if (document.body.dataset.page === 'admin') {
   });
   $('copy-modal-code').addEventListener('click', () => { if (currentCode && access && currentCode.expiresAt > Date.now() + access.offset) copy(currentCode.code); else tick(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && access) tick(); });
+  setInterval(()=>{if(!document.hidden)loadCatalog();},15000);
+  setInterval(()=>{
+    if(document.hidden)return;const time=Date.now()+catalogOffset;
+    for(const el of document.querySelectorAll('[data-busy-until]'))el.textContent=remaining(Number(el.dataset.busyUntil),time);
+    if(selected&&!$('busy-section').hidden){if(selected.busyUntil<=time)refreshBusy();else $('busy-copy').textContent=`剩余 ${remaining(selected.busyUntil,time)}`;}
+    if(catalog.some(a=>a.busy&&a.busyUntil<=time)){catalog.forEach(a=>{if(a.busyUntil<=time)a.busy=false;});loadCatalog();}
+  },1000);
   loadCatalog();
 } else if (document.body.dataset.page === 'take') {
   let viewerToken = location.hash.slice(1), current, busy = false, offset = 0;

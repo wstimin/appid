@@ -67,6 +67,8 @@ test('optional homepage password and paid account access are enforced end to end
     assert.equal((await configure('payment',{enabled:true,gateway:'http://pay.example'})).status,400);
     const saved=await configure('payment',{enabled:true,gateway:'https://pay.example.test/',merchantId:'1001',key,amount:'1.23',methods:['alipay','wxpay']});assert.equal(saved.status,200);assert.equal(saved.body.payment.gateway,'https://pay.example.test/submit.php');assert.equal(saved.body.payment.unlockMinutes,30);
     assert.ok(!JSON.stringify(saved.body).includes(key));assert.ok(!readFileSync(path.join(dataDir,'accounts.sqlite')).includes(Buffer.from(key)));
+    assert.equal((await request(`/api/admin/accounts/${id}/profile`,{amount:'1.23'},{admin:true})).status,200);
+    assert.equal((await request(`/api/admin/accounts/${second}/profile`,{amount:'2.34'},{admin:true})).status,200);
     assert.equal((await request(`/api/accounts/${id}/challenge`,{})).status,402);assert.equal((await request('/api/code',undefined,{token:grant})).status,404);
     assert.equal((await request('/api/code',undefined,{token:privateToken})).status,402);
   });

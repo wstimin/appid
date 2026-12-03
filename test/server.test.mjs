@@ -14,7 +14,7 @@ const encryptionKey = 'a3'.repeat(32);
 
 test('complete signed SMS flow, authorization, isolation, expiry and persistence', async t => {
   const dataDir = mkdtempSync(path.join(qa, 'code-desk-test-'));
-  let time = Date.now(), server, base, session;
+  let time = Date.now(), server, base, session,visitorCookie;
   const start = async () => {
     ({ server } = createApp({ origin, password, encryptionKey, dataDir, now: () => time }));
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -23,7 +23,8 @@ test('complete signed SMS flow, authorization, isolation, expiry and persistence
   const close = async () => { if (server?.listening) { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed; } };
   t.after(async () => { await close(); assert.equal(path.dirname(path.resolve(dataDir)), qa); assert.match(path.basename(dataDir), /^code-desk-test-/); rmSync(dataDir, { recursive: true, force: true }); });
   const request = async (url, { method = 'GET', data, auth = true, headers = {} } = {}) => {
-    const response = await fetch(base + url, { method, headers: { ...(auth && session ? { Cookie: session } : {}), ...(method === 'GET' ? {} : { Origin: origin, 'X-App-Request': '1' }), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: data === undefined ? undefined : JSON.stringify(data) });
+    const response = await fetch(base + url, { method, headers: { ...(auth && session ? { Cookie: session } : visitorCookie?{Cookie:visitorCookie}:{}), ...(method === 'GET' ? {} : { Origin: origin, 'X-App-Request': '1' }), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: data === undefined ? undefined : JSON.stringify(data) });
+    for(const value of response.headers.getSetCookie())if(value.startsWith('desk_visitor='))visitorCookie=value.split(';')[0];
     return { response, body: await response.json() };
   };
   const login = async () => {

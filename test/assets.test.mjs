@@ -16,7 +16,7 @@ test('versioned assets cache and compress; HTML/credentials remain private and b
   const home=await fetch(base+'/'),html=await home.text();assert.equal(home.headers.get('cache-control'),'no-store');assert.match(html,/shiye专属id/);assert.ok(!html.includes('href="/admin"'));
   const bootstrap=JSON.parse(html.match(/<script id="initial-catalog" type="application\/json">([^]*?)<\/script>/)[1]);assert.equal(bootstrap.accounts[0].name,maliciousName);assert.ok(!html.includes(maliciousName));
   for(const secret of ['private@example.test','never-show-this',added.shareUrl.split('#')[1]])assert.ok(!html.includes(secret));
-  for(const asset of ['/app.js','/style.css','/couple-cats.webp']){
+  for(const asset of ['/app.js','/style.css','/accounts.css','/couple-cats.webp']){
     const response=await fetch(base+asset+`?v=${version}`);assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/immutable/);assert.ok(response.headers.get('etag'));
     const cached=await fetch(base+asset+`?v=${version}`,{headers:{'If-None-Match':response.headers.get('etag')}});assert.equal(cached.status,304);assert.equal(await cached.text(),'');
   }

@@ -12,13 +12,14 @@ const encryptionKey = 'b4'.repeat(32), password = 'test-only-admin-password', or
 
 test('homepage verifies image answers before revealing credentials and clears displayed codes in 30 seconds', async t => {
   const dataDir = mkdtempSync(path.join(qa, 'code-desk-catalog-'));
-  let time = Date.now(), server, base, cookie;
+  let time = Date.now(), server, base, cookie,visitorCookie;
   const options = { origin, password, encryptionKey, dataDir, now: () => time, captchaFactory: () => createCaptcha('4826') };
   async function start() { ({ server } = createApp(options)); server.listen(0, '127.0.0.1'); await once(server, 'listening'); base = `http://127.0.0.1:${server.address().port}`; }
   async function close() { if (server?.listening) { const done = once(server, 'close'); server.close(); server.closeAllConnections(); await done; } }
   t.after(async () => { await close(); assert.equal(path.dirname(path.resolve(dataDir)), qa); assert.match(path.basename(dataDir), /^code-desk-catalog-/); rmSync(dataDir, { recursive: true, force: true }); });
   async function request(url, data, { auth = false, method = data === undefined ? 'GET' : 'POST', token } = {}) {
-    const response = await fetch(base + url, { method, headers: { ...(auth ? { Cookie: cookie } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data === undefined ? {} : { Origin: origin, 'X-App-Request': '1', 'Content-Type': 'application/json' }) }, body: data === undefined ? undefined : JSON.stringify(data) });
+    const response = await fetch(base + url, { method, headers: { ...(auth ? { Cookie: cookie } : visitorCookie?{Cookie:visitorCookie}:{}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data === undefined ? {} : { Origin: origin, 'X-App-Request': '1', 'Content-Type': 'application/json' }) }, body: data === undefined ? undefined : JSON.stringify(data) });
+    for(const value of response.headers.getSetCookie())if(value.startsWith('desk_visitor='))visitorCookie=value.split(';')[0];
     return { status: response.status, body: await response.json(), response };
   }
   async function login() { const result = await request('/api/login', { password, username: 'admin', loginPath: '/admin' }); assert.equal(result.status, 200); cookie = result.response.headers.get('set-cookie').split(';')[0]; }
