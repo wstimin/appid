@@ -290,7 +290,8 @@ if (document.body.dataset.page === 'admin') {
       const result = await api('/api/catalog'); catalog = result.accounts;paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
       $('how-verify-title').textContent=paymentConfig.enabled?'支付解锁并验证':'输入图片验证码';$('how-verify-copy').textContent=paymentConfig.enabled?'支付解锁所选账号 30 分钟，再输入图片验证码。':'完成验证，在弹窗中复制账号与密码。';
       $('catalog-error').textContent = '';
-      renderCatalog();if(!returnHandled){returnHandled=true;resumePayment();}
+      renderCatalog();if(!returnHandled){returnHandled=true;await resumePayment();}
+      window.siteNotices=result.notices;window.dispatchEvent(new CustomEvent('site-notices',{detail:result.notices}));
     } catch(error) { if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('catalog-error').textContent = '账号列表加载失败，请点击刷新列表重试。'; $('catalog-grid').replaceChildren(); }
     finally { $('refresh-catalog').disabled = false; }
   }
@@ -352,7 +353,7 @@ if (document.body.dataset.page === 'admin') {
     await mountChallenge();
   }
   async function openAccount(account,orderId=null){
-    selected=account;clearModal();paymentOrder=orderId;$('dialog-account-name').textContent=account.name;$('credential-error').textContent='';$('get-modal-code').disabled=false;wipeCode('在苹果登录界面请求短信后，再点击获取。');
+    selected=account;clearModal();paymentOrder=orderId;$('dialog-account-name').textContent=account.name;$('credential-error').textContent='';$('get-modal-code').disabled=false;wipeCode('在 App Store 登录界面请求短信后，再点击获取。');
     showPayment({...paymentConfig,methods:paymentConfig.methods||['alipay'],amount:paymentConfig.amount||'—'});$('start-payment').disabled=true;$('payment-status').textContent='正在检查账号访问权限…';
     if(!$('account-dialog').open)$('account-dialog').showModal();const epoch=modalEpoch;
     try{
@@ -453,7 +454,7 @@ if (document.body.dataset.page === 'admin') {
         current = result; $('code').textContent = result.code.split('').join(' '); $('code').setAttribute('aria-label', `验证码 ${result.code}`);
         $('copy-code').disabled = false; if (changed) $('code-status').textContent = '短信已到达，可以复制使用';
         $('received-time').textContent = `收到于 ${clock(result.receivedAt)}`; countdown();
-      } else { clearCode('等待短信，请先在苹果登录界面请求验证码'); current = result; }
+      } else { clearCode('等待短信，请先在 App Store 登录界面请求验证码'); current = result; }
     } catch (error) {
       clearCode('暂时无法获取验证码'); $('take-error').textContent = error.status === 404 ? error.message : '连接中断，正在自动重试。请检查网络或点击立即刷新。';
       $('take-state').textContent = error.status === 404 ? '不可用' : '连接中断'; $('take-state').classList.add('disabled');

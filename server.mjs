@@ -150,6 +150,21 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
   db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   const commerce=commerceService({db,origin,encrypt,decrypt,now});
   const theme = () => db.prepare("SELECT value FROM settings WHERE key = 'theme'").get()?.value || 'couple';
+  let notices = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'site_notices'").get()?.value || 'null') || {
+    revision: 'default-v1', bannerEnabled: true, bannerText: '共享账号仅限 App Store 下载应用。禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。',
+    popupEnabled: true, popupTitle: '使用前，请先看这里', popupText: '共享账号仅限 App Store 下载应用使用。\n禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。\n请先阅读登录教程，再取用账号。'
+  };
+  function saveNotices(input) {
+    if(typeof input.bannerEnabled!=='boolean'||typeof input.popupEnabled!=='boolean')fail(400,'公告开关格式不正确');
+    const text=(value,max,name)=>{
+      if(typeof value!=='string'||value.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))fail(400,`${name}格式不正确`);
+      return value.replace(/\r\n?/g,'\n').trim();
+    };
+    const next={revision:token(),bannerEnabled:input.bannerEnabled,bannerText:text(input.bannerText,500,'顶部警告'),popupEnabled:input.popupEnabled,popupTitle:cleanText(input.popupTitle,80,'弹窗标题'),popupText:text(input.popupText,3000,'弹窗内容')};
+    if(next.bannerEnabled&&!next.bannerText||next.popupEnabled&&!next.popupText)fail(400,'启用前请填写对应的警告或公告内容');
+    db.prepare("INSERT INTO settings(key,value) VALUES ('site_notices',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(next));
+    notices=next;return notices;
+  }
   let auth = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'admin_auth'").get()?.value || 'null');
   const makeAuth = (name,pass,adminPath) => { const salt=randomBytes(16).toString('hex'); return {username:name,salt,passwordHash:scryptSync(pass,salt,32).toString('hex'),adminPath}; };
   const saveAuth = value => db.prepare("INSERT INTO settings(key,value) VALUES ('admin_auth',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(value));
@@ -247,7 +262,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         try{commerce.unlock(req,res,input.password);}catch(error){if(error.status===403)rate(key,10,15*60000);throw error;}limits.delete(key);return json(res,200,{ok:true});
       }
       if(p==='/api/portal/lock'&&req.method==='POST'){checkBrowser(req);commerce.lock(req,res);return json(res,200,{ok:true});}
-      const files = { '/': commerce.gateAllowed(req)?'index.html':'access.html', [auth.adminPath]: 'admin.html', '/take': commerce.gateAllowed(req)?'take.html':'access.html', '/app.js': 'app.js', '/commerce.js':'commerce.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
+      const files = { '/': commerce.gateAllowed(req)?'index.html':'access.html', [auth.adminPath]: 'admin.html', '/take': commerce.gateAllowed(req)?'take.html':'access.html', '/app.js': 'app.js', '/commerce.js':'commerce.js', '/notices.js':'notices.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
       if (req.method === 'GET' && files[p]) {
         const name = files[p], ext = path.extname(name);
         res.setHeader('Content-Type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' }[ext]);
@@ -258,6 +273,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         commerce.requireGate(req);commerce.ensureVisitor(req,res);
         const accounts = db.prepare("SELECT id,name,apple_id FROM accounts WHERE enabled = 1 AND listed = 1 AND password_enc != '' ORDER BY created_at DESC").all();
         return json(res, 200, {
+          notices,
           accounts: accounts.map(a => ({ id: a.id, name: a.name, paidUntil:commerce.paidUntil(req,a.id),maskedId: a.apple_id.includes('@') ? `${a.apple_id[0]}***@${a.apple_id.split('@').pop().replace(/^[^.]+/, '***')}` : `${a.apple_id[0]}••••${a.apple_id.slice(-2)}` })),
           verification: 'image',gateEnabled:commerce.config().gate.enabled,payment:commerce.publicPayment()
         });
@@ -312,6 +328,8 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
       if (p.startsWith('/api/admin/')) {
         admin(req);
         if (req.method !== 'GET') checkBrowser(req);
+        if(p==='/api/admin/notices'&&req.method==='GET')return json(res,200,notices);
+        if(p==='/api/admin/notices'&&req.method==='POST')return json(res,200,saveNotices(await body(req)));
         if(p==='/api/admin/commerce'&&req.method==='GET')return json(res,200,commerce.config());
         if(p==='/api/admin/commerce/gate'&&req.method==='POST'){const input=await body(req);const result=commerce.saveGate(input);challenges.clear();catalogSessions.clear();return json(res,200,result);}
         if(p==='/api/admin/commerce/payment'&&req.method==='POST'){const input=await body(req);const result=commerce.savePayment(input);challenges.clear();catalogSessions.clear();return json(res,200,result);}
