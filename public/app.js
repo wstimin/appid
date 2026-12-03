@@ -22,10 +22,10 @@ async function api(url, { method = 'GET', data, token } = {}) {
   const headers = { 'X-App-Request': '1' };
   if (data !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(url, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store', credentials: token ? 'omit' : 'same-origin' });
+  const response = await fetch(url, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store', credentials: 'same-origin' });
   let result;
   try { result = await response.json(); } catch { throw new Error('服务返回异常，请稍后重试'); }
-  if (!response.ok) throw Object.assign(new Error(result.error || '操作失败'), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result.error || '操作失败'), { status: response.status,errorCode:result.errorCode });
   return result;
 }
 const clock = value => new Date(value).toLocaleTimeString('zh-CN', { hour12: false });
@@ -262,6 +262,7 @@ if (document.body.dataset.page === 'admin') {
   setInterval(() => { if (!document.hidden && !$('admin-view').hidden && !document.querySelector('dialog[open]')) load(); }, 15000);
 } else if (document.body.dataset.page === 'home') {
   let catalog = [], selected, challengeId = '';
+  let paymentConfig={enabled:false},paymentOrder=null,paymentPoll,returnHandled=false;
   let access, currentCode, pollTimer, countdownTimer, modalEpoch = 0, codeBusy = false, revealing = false;
   const stopCode = () => { clearInterval(pollTimer); pollTimer = null; };
   function wipeCode(message) {
@@ -270,6 +271,7 @@ if (document.body.dataset.page === 'admin') {
   }
   function clearModal() {
     modalEpoch++; stopCode(); clearInterval(countdownTimer); countdownTimer = null; access = null; currentCode = null; challengeId = ''; codeBusy = false; revealing = false;
+    clearInterval(paymentPoll);paymentPoll=null;paymentOrder=null;$('payment-error').textContent='';$('paid-access-note').textContent='';$('paid-access-note').hidden=true;
     $('revealed-id').value = ''; $('revealed-password').value = ''; $('revealed-note').textContent = '';
     $('captcha-image').removeAttribute('src'); $('captcha-answer').value = '';
   }
@@ -280,15 +282,16 @@ if (document.body.dataset.page === 'admin') {
     if (!filtered.length) {
       $('catalog-grid').innerHTML = `<div class="catalog-empty"><span class="empty-symbol">${term ? '⌕' : '▦'}</span><h3>${term ? '没有找到匹配的账号' : '暂时还没有开放的账号'}</h3><p>${term ? '试试其他账号名称。' : '分享者添加并开放账号后，会显示在这里。'}</p></div>`; return;
     }
-    $('catalog-grid').innerHTML = filtered.map(a => `<article class="catalog-card" data-region="${region(a.name)}"><div class="catalog-card-top"><span class="region-mark">${region(a.name)}</span><h3>${esc(a.name)}</h3></div><p class="masked-account">${esc(a.maskedId)}</p><div class="catalog-privacy">${icon('lock')} 验证后查看完整信息</div><button class="primary full" data-reveal="${a.id}">验证并查看</button><div class="catalog-meta premium-only"><span>${icon('phone')} 区域：${region(a.name)}</span><span>${icon('check')} 状态：可用</span></div></article>`).join('');
+    $('catalog-grid').innerHTML = filtered.map(a => `<article class="catalog-card" data-region="${region(a.name)}"><div class="catalog-card-top"><span class="region-mark">${region(a.name)}</span><h3>${esc(a.name)}</h3></div><p class="masked-account">${esc(a.maskedId)}</p><div class="catalog-privacy">${icon('lock')} ${paymentConfig.enabled?'支付解锁后查看完整信息':'验证后查看完整信息'}</div><button class="primary full" data-reveal="${a.id}">${paymentConfig.enabled&&!(a.paidUntil>Date.now())?`¥${esc(paymentConfig.amount)} · 支付解锁`:a.paidUntil>Date.now()&&paymentConfig.enabled?'已解锁 · 验证查看':'验证并查看'}</button><div class="catalog-meta premium-only"><span>${icon('phone')} 区域：${region(a.name)}</span><span>${icon('check')} ${paymentConfig.enabled?'解锁 30 分钟':'状态：可用'}</span></div></article>`).join('');
   }
   async function loadCatalog() {
     $('refresh-catalog').disabled = true;
     try {
-      const result = await api('/api/catalog'); catalog = result.accounts;
+      const result = await api('/api/catalog'); catalog = result.accounts;paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
+      $('how-verify-title').textContent=paymentConfig.enabled?'支付解锁并验证':'输入图片验证码';$('how-verify-copy').textContent=paymentConfig.enabled?'支付解锁所选账号 30 分钟，再输入图片验证码。':'完成验证，在弹窗中复制账号与密码。';
       $('catalog-error').textContent = '';
-      renderCatalog();
-    } catch { $('catalog-error').textContent = '账号列表加载失败，请点击刷新列表重试。'; $('catalog-grid').replaceChildren(); }
+      renderCatalog();if(!returnHandled){returnHandled=true;resumePayment();}
+    } catch(error) { if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('catalog-error').textContent = '账号列表加载失败，请点击刷新列表重试。'; $('catalog-grid').replaceChildren(); }
     finally { $('refresh-catalog').disabled = false; }
   }
   async function mountChallenge(keepError = false) {
@@ -328,7 +331,7 @@ if (document.body.dataset.page === 'admin') {
       $('credential-error').textContent = '';
     } catch (error) {
       if (epoch !== modalEpoch) return;
-      if (error.status === 404) {
+      if (error.status === 404||error.status===402||error.status===403) {
         stopCode(); wipeCode('查看权限已失效，请重新验证'); $('revealed-id').value = ''; $('revealed-password').value = ''; $('get-modal-code').disabled = true; access = null;
       } else { stopCode(); wipeCode('连接失败，请检查网络后重新获取'); }
       $('credential-error').textContent = error.message;
@@ -336,12 +339,59 @@ if (document.body.dataset.page === 'admin') {
   }
   $('catalog-search').addEventListener('input', renderCatalog);
   $('refresh-catalog').addEventListener('click', loadCatalog);
+  $('lock-portal').addEventListener('click',async()=>{try{await api('/api/portal/lock',{method:'POST',data:{}});location.reload();}catch(error){toast(error.message);}});
+  function showAccessSection(name){for(const section of ['payment','verify','credentials'])$(section+'-section').hidden=section!==name;}
+  function showPayment(state){
+    showAccessSection('payment');$('account-price').textContent=state.amount;$('payment-status').textContent='';$('start-payment').disabled=false;$('start-payment').textContent='前往支付';$('check-payment').hidden=!paymentOrder;
+    const labels={alipay:'支付宝',wxpay:'微信支付',qqpay:'QQ 钱包'};
+    $('checkout-methods').innerHTML=state.methods.map((method,i)=>`<label><input type="radio" name="checkoutMethod" value="${esc(method)}" ${i===0?'checked':''}><span>${labels[method]}</span></label>`).join('');
+  }
+  async function showVerification(state){
+    clearInterval(paymentPoll);paymentPoll=null;showAccessSection('verify');
+    if(state.paidUntil){selected.paidUntil=state.paidUntil;renderCatalog();}
+    await mountChallenge();
+  }
+  async function openAccount(account,orderId=null){
+    selected=account;clearModal();paymentOrder=orderId;$('dialog-account-name').textContent=account.name;$('credential-error').textContent='';$('get-modal-code').disabled=false;wipeCode('在苹果登录界面请求短信后，再点击获取。');
+    showPayment({...paymentConfig,methods:paymentConfig.methods||['alipay'],amount:paymentConfig.amount||'—'});$('start-payment').disabled=true;$('payment-status').textContent='正在检查账号访问权限…';
+    if(!$('account-dialog').open)$('account-dialog').showModal();const epoch=modalEpoch;
+    try{
+      const state=await api(`/api/accounts/${account.id}/access`);if(epoch!==modalEpoch)return;
+      if(state.paymentRequired){showPayment(state);if(orderId){$('payment-status').textContent='正在查询支付结果…';checkPayment();paymentPoll=setInterval(()=>{if(!document.hidden)checkPayment();},2500);}}
+      else await showVerification(state);
+    }catch(error){if(epoch!==modalEpoch)return;if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('payment-error').textContent=error.message;}
+  }
+  async function checkPayment(){
+    if(!paymentOrder||!selected)return;const epoch=modalEpoch;
+    try{
+      const order=await api('/api/payments/orders/'+paymentOrder);if(epoch!==modalEpoch)return;
+      if(order.status==='paid'&&order.paidUntil>order.serverTime){try{sessionStorage.removeItem('desk-pending-order');}catch{}await showVerification(order);}
+      else if(order.status==='paid'){clearInterval(paymentPoll);paymentPoll=null;paymentOrder=null;$('check-payment').hidden=true;$('payment-status').textContent='本次解锁已到期，可重新支付。';}
+      else $('payment-status').textContent='等待支付平台确认。已付款可点击“检查结果”，请勿重复付款。';
+    }catch(error){if(epoch!==modalEpoch)return;$('payment-error').textContent=error.message;if(error.errorCode==='HOME_PASSWORD_REQUIRED')location.reload();}
+  }
+  async function resumePayment(){
+    let orderId=new URLSearchParams(location.search).get('payment');
+    try{orderId ||= sessionStorage.getItem('desk-pending-order');}catch{}
+    if(!/^[a-f0-9]{32}$/.test(orderId||''))return;
+    history.replaceState(null,'','/'+location.hash);
+    try{const order=await api('/api/payments/orders/'+orderId);const account=catalog.find(a=>a.id===order.accountId);if(account)openAccount(account,orderId);}
+    catch(error){try{sessionStorage.removeItem('desk-pending-order');}catch{}toast(error.message);}
+  }
+  $('start-payment').addEventListener('click',async()=>{
+    if(!selected)return;const button=$('start-payment'),epoch=modalEpoch;button.disabled=true;$('payment-error').textContent='';
+    try{
+      const order=await api('/api/payments/orders',{method:'POST',data:{accountId:selected.id,method:document.querySelector('input[name="checkoutMethod"]:checked')?.value}});if(epoch!==modalEpoch)return;
+      if(order.alreadyPaid)return showVerification(order);
+      paymentOrder=order.orderId;try{sessionStorage.setItem('desk-pending-order',order.orderId);}catch{}
+      $('check-payment').hidden=false;$('payment-status').textContent='正在前往易支付收银台…';location.assign(order.checkoutUrl);
+    }catch(error){if(epoch===modalEpoch)$('payment-error').textContent=error.message;}
+    finally{if(epoch===modalEpoch)button.disabled=false;}
+  });
+  $('check-payment').addEventListener('click',checkPayment);
   $('catalog-grid').addEventListener('click', event => {
     const button = event.target.closest('[data-reveal]'); if (!button) return;
-    selected = catalog.find(a => a.id === button.dataset.reveal); if (!selected) return;
-    clearModal(); $('dialog-account-name').textContent = selected.name; $('verify-section').hidden = false; $('credentials-section').hidden = true;
-    $('credential-error').textContent = ''; $('get-modal-code').disabled = false; $('get-modal-code').textContent = '获取验证码';
-    wipeCode('在苹果登录界面请求短信后，再点击获取。'); $('account-dialog').showModal(); mountChallenge();
+    const account = catalog.find(a => a.id === button.dataset.reveal);if(account)openAccount(account);
   });
   $('account-dialog').addEventListener('close', clearModal);
   $('retry-challenge').addEventListener('click', () => mountChallenge());
@@ -359,7 +409,7 @@ if (document.body.dataset.page === 'admin') {
       if (epoch !== modalEpoch) return;
       access = { token: result.token, expiresAt: result.expiresAt, offset: result.serverTime - Date.now() };
       $('revealed-id').value = result.appleId; $('revealed-password').value = result.accountPassword; $('revealed-note').textContent = result.note; $('revealed-note').hidden = !result.note;
-      $('verify-section').hidden = true; $('credentials-section').hidden = false; challengeId = ''; $('captcha-image').removeAttribute('src'); $('captcha-answer').value = '';
+      showAccessSection('credentials');$('paid-access-note').hidden=!result.paidUntil;$('paid-access-note').textContent=result.paidUntil?`本账号已解锁至 ${clock(result.paidUntil)}`:'';challengeId = ''; $('captcha-image').removeAttribute('src'); $('captcha-answer').value = '';
       countdownTimer = setInterval(tick, 250);
     } catch (error) { if (epoch === modalEpoch) { $('verify-error').textContent = error.message; await mountChallenge(true); } }
     finally { if (epoch === modalEpoch) { revealing = false; $('retry-challenge').disabled = false; $('refresh-image').disabled = false; } }
@@ -407,7 +457,7 @@ if (document.body.dataset.page === 'admin') {
     } catch (error) {
       clearCode('暂时无法获取验证码'); $('take-error').textContent = error.status === 404 ? error.message : '连接中断，正在自动重试。请检查网络或点击立即刷新。';
       $('take-state').textContent = error.status === 404 ? '不可用' : '连接中断'; $('take-state').classList.add('disabled');
-      if (error.status === 404) { $('take-name').textContent = '链接不可用'; $('take-apple').textContent = '—'; $('take-phone').textContent = '请联系分享者'; $('copy-apple').disabled = true; $('take-note').hidden = true; }
+      if ([402,403,404].includes(error.status)) { $('take-name').textContent = error.status===402?'请从首页解锁账号':error.status===403?'需要首页访问密码':'链接不可用'; $('take-apple').textContent = '—'; $('take-phone').textContent = error.status===404?'请联系分享者':'点击上方取码台返回首页'; $('copy-apple').disabled = true; $('take-note').hidden = true;$('take-error').textContent=error.message; }
     } finally { busy = false; $('refresh-code').disabled = false; }
   }
   $('copy-code').addEventListener('click', () => { if (current?.code && current.expiresAt > Date.now() + offset) copy(current.code); else countdown(); });

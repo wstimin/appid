@@ -20,6 +20,102 @@ const cleanText = (value, max, name) => {
   return value.trim();
 };
 
+export function moneyCents(value) {
+  if(typeof value!=='string'||! /^(0|[1-9]\d{0,4})(\.\d{1,2})?$/.test(value)) fail(400,'金额格式不正确，最多两位小数');
+  const [whole,decimal='']=value.split('.'); return Number(whole)*100+Number(decimal.padEnd(2,'0'));
+}
+const moneyText = cents => `${Math.floor(cents/100)}.${String(cents%100).padStart(2,'0')}`;
+export const epaySign = (data,key) => createHash('md5').update(Object.keys(data).filter(k=>!['sign','sign_type'].includes(k)&&data[k]!==''&&data[k]!=null).sort().map(k=>`${k}=${data[k]}`).join('&')+key).digest('hex');
+
+function commerceService({db,origin,encrypt,decrypt,now}) {
+  db.exec(`CREATE TABLE IF NOT EXISTS portal_sessions (token_hash TEXT PRIMARY KEY, generation TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS payment_orders (
+      id TEXT PRIMARY KEY, account_id TEXT NOT NULL, visitor_hash TEXT NOT NULL, merchant_id TEXT NOT NULL,
+      gateway TEXT NOT NULL, key_enc TEXT NOT NULL, method TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+      created_at INTEGER NOT NULL, paid_at INTEGER, paid_until INTEGER, trade_no TEXT, status TEXT NOT NULL DEFAULT 'pending'
+    );
+    CREATE INDEX IF NOT EXISTS payment_access ON payment_orders(visitor_hash,account_id,paid_until);
+    CREATE UNIQUE INDEX IF NOT EXISTS payment_transaction ON payment_orders(gateway,merchant_id,trade_no) WHERE trade_no IS NOT NULL;`);
+  const load=(name,fallback)=>JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get(name)?.value||JSON.stringify(fallback));
+  const save=(name,value)=>db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name,JSON.stringify(value));
+  let gate=load('portal_gate',{enabled:false,generation:token(),salt:'',passwordHash:''});
+  let payment=load('epay',{enabled:false,gateway:'',merchantId:'',keyEnc:'',amountCents:100,methods:['alipay','wxpay']});
+  const secure=new URL(origin).protocol==='https:';
+  const getCookie=(req,name)=>(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(name+'='))?.slice(name.length+1)||'';
+  const setCookie=(res,name,value,age)=>{const existing=res.getHeader('Set-Cookie')||[];res.setHeader('Set-Cookie',[...(Array.isArray(existing)?existing:[existing]),`${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure?'; Secure':''}`]);};
+  const visitor=req=>{const raw=getCookie(req,'desk_visitor');return /^[A-Za-z0-9_-]{43}$/.test(raw)?hash(raw):null;};
+  const ensureVisitor=(req,res)=>{const id=visitor(req);if(id)return id;const raw=token();setCookie(res,'desk_visitor',raw,365*86400);return hash(raw);};
+  const gateAllowed=req=>!gate.enabled||Boolean(db.prepare('SELECT 1 FROM portal_sessions WHERE token_hash=? AND generation=? AND expires_at>?').get(hash(getCookie(req,'desk_gate')),gate.generation,now()));
+  const requireGate=req=>{if(!gateAllowed(req))throw Object.assign(new Error('请输入首页访问密码'),{status:403,errorCode:'HOME_PASSWORD_REQUIRED'});};
+  const paidUntil=(req,id)=>visitor(req)?db.prepare("SELECT MAX(paid_until) AS until FROM payment_orders WHERE visitor_hash=? AND account_id=? AND status='paid' AND paid_until>?").get(visitor(req),id,now())?.until||null:null;
+  const requirePaid=(req,id)=>{requireGate(req);const until=paidUntil(req,id);if(payment.enabled&&!until)throw Object.assign(new Error('请先支付解锁这个账号'),{status:402,errorCode:'PAYMENT_REQUIRED'});return payment.enabled?until:null;};
+  const publicPayment=()=>({enabled:payment.enabled,amount:moneyText(payment.amountCents),unlockMinutes:30,methods:payment.methods});
+  const config=()=>({gate:{enabled:gate.enabled,hasPassword:Boolean(gate.passwordHash)},payment:{...publicPayment(),gateway:payment.gateway,merchantId:payment.merchantId,hasKey:Boolean(payment.keyEnc)},notifyUrl:origin+'/api/payments/notify'});
+  function saveGate(input) {
+    if(typeof input.enabled!=='boolean')fail(400,'访问密码开关格式无效');
+    const password=input.password||'';if(typeof password!=='string'||password&&(password.length<6||password.length>128))fail(400,'首页访问密码需要 6–128 个字符');
+    if(input.enabled&&!password&&!gate.passwordHash)fail(400,'启用前请设置首页访问密码');
+    let next={...gate,enabled:input.enabled};
+    if(password){next.salt=randomBytes(16).toString('hex');next.passwordHash=scryptSync(password,next.salt,32).toString('hex');}
+    if(password||input.enabled!==gate.enabled)next.generation=token();
+    save('portal_gate',next);gate=next;db.prepare('DELETE FROM portal_sessions WHERE generation!=? OR expires_at<=?').run(gate.generation,now());
+    return config();
+  }
+  function savePayment(input) {
+    if(typeof input.enabled!=='boolean')fail(400,'支付开关格式无效');
+    const next={...payment,enabled:input.enabled};
+    if(input.gateway!==undefined&&typeof input.gateway!=='string')fail(400,'易支付接口地址格式无效');
+    if(typeof input.gateway==='string'&&input.gateway.trim()){
+      if(input.gateway.length>500)fail(400,'易支付接口地址过长');
+      let url;try{url=new URL(input.gateway.trim());}catch{fail(400,'易支付接口地址格式无效');}
+      if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)fail(400,'易支付接口必须使用不带参数的 HTTPS 地址');
+      url.pathname=url.pathname.replace(/\/+$/,'').replace(/\/submit\.php$/,'')+'/submit.php';next.gateway=url.href;
+    }
+    if(input.merchantId!==undefined&&input.merchantId!==''){if(typeof input.merchantId!=='string'||! /^[1-9]\d{0,15}$/.test(input.merchantId))fail(400,'商户 ID 需为有效数字');next.merchantId=input.merchantId;}
+    if(input.key!==undefined&&input.key!==''){if(typeof input.key!=='string'||input.key.length<16||input.key.length>256||/[\u0000-\u001f]/.test(input.key))fail(400,'商户密钥需为 16–256 个字符');next.keyEnc=encrypt(input.key);}
+    if(input.amount!==undefined&&input.amount!==''){const cents=moneyCents(input.amount);if(cents<1||cents>1000000)fail(400,'支付金额需在 0.01–10000.00 元之间');next.amountCents=cents;}
+    if(input.methods!==undefined){if(!Array.isArray(input.methods)||input.methods.length<1||input.methods.length>3||new Set(input.methods).size!==input.methods.length||input.methods.some(v=>!['alipay','wxpay','qqpay'].includes(v)))fail(400,'请选择有效的支付方式');next.methods=input.methods;}
+    if(next.enabled&&(!next.gateway||!next.merchantId||!next.keyEnc))fail(400,'启用支付前请填写接口地址、商户 ID 和密钥');
+    save('epay',next);payment=next;return config();
+  }
+  function unlock(req,res,password){
+    if(!gate.enabled)return;
+    if(typeof password!=='string'||password.length>128||!equal(scryptSync(password,gate.salt,32).toString('hex'),gate.passwordHash))fail(403,'首页访问密码不正确');
+    const raw=token();db.prepare('DELETE FROM portal_sessions WHERE expires_at<=?').run(now());
+    if(db.prepare('SELECT COUNT(*) AS n FROM portal_sessions').get().n>=10000)fail(429,'访问人数较多，请稍后重试');
+    db.prepare('INSERT INTO portal_sessions VALUES (?,?,?)').run(hash(raw),gate.generation,now()+86400000);setCookie(res,'desk_gate',raw,86400);
+  }
+  function lock(req,res){db.prepare('DELETE FROM portal_sessions WHERE token_hash=?').run(hash(getCookie(req,'desk_gate')));setCookie(res,'desk_gate','',0);}
+  function checkoutUrl(order){
+    const params={pid:order.merchant_id,type:order.method,out_trade_no:order.id,notify_url:origin+'/api/payments/notify',return_url:origin+'/payment/return',name:'共享账号访问（30分钟）',money:moneyText(order.amount_cents),sitename:'取码台'};
+    params.sign=epaySign(params,decrypt(order.key_enc));params.sign_type='MD5';return order.gateway+'?'+new URLSearchParams(params);
+  }
+  function createOrder(req,res,id,method){
+    requireGate(req);if(!payment.enabled)fail(409,'支付功能已关闭，请直接进行图片验证');
+    if(typeof id!=='string'||! /^[a-f0-9]{32}$/.test(id))fail(400,'账号格式无效');
+    const account=db.prepare("SELECT id FROM accounts WHERE id=? AND enabled=1 AND listed=1 AND password_enc!=''").get(id);if(!account)fail(404,'这个账号暂未开放');
+    if(!payment.methods.includes(method))fail(400,'请选择支持的支付方式');
+    const owner=ensureVisitor(req,res),until=paidUntil(req,id);if(until)return {alreadyPaid:true,accountId:id,paidUntil:until};
+    let order=db.prepare("SELECT * FROM payment_orders WHERE account_id=? AND visitor_hash=? AND method=? AND merchant_id=? AND gateway=? AND key_enc=? AND amount_cents=? AND status='pending' AND created_at>? ORDER BY created_at DESC LIMIT 1").get(id,owner,method,payment.merchantId,payment.gateway,payment.keyEnc,payment.amountCents,now()-30*60000);
+    if(!order){const orderId=randomBytes(16).toString('hex');db.prepare('INSERT INTO payment_orders(id,account_id,visitor_hash,merchant_id,gateway,key_enc,method,amount_cents,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(orderId,id,owner,payment.merchantId,payment.gateway,payment.keyEnc,method,payment.amountCents,now());order=db.prepare('SELECT * FROM payment_orders WHERE id=?').get(orderId);}
+    return {orderId:order.id,accountId:id,amount:moneyText(order.amount_cents),checkoutUrl:checkoutUrl(order)};
+  }
+  function orderStatus(req,id){
+    requireGate(req);const order=db.prepare('SELECT * FROM payment_orders WHERE id=? AND visitor_hash=?').get(id,visitor(req)||'');if(!order)fail(404,'订单不存在或不属于当前浏览器');
+    return {orderId:order.id,accountId:order.account_id,amount:moneyText(order.amount_cents),status:order.status,paidUntil:order.paid_until,serverTime:now(),checkoutUrl:payment.enabled&&order.status==='pending'?checkoutUrl(order):null};
+  }
+  function notify(input){
+    if(Object.keys(input).some(k=>typeof input[k]!=='string'))fail(400,'支付回调参数格式无效');
+    const order=db.prepare('SELECT * FROM payment_orders WHERE id=?').get(input.out_trade_no||'');if(!order)fail(400,'订单不存在');
+    if(input.sign_type&&input.sign_type.toUpperCase()!=='MD5'||! /^[a-f0-9]{32}$/i.test(input.sign||'')||!equal(epaySign(input,decrypt(order.key_enc)),input.sign.toLowerCase()))fail(400,'支付回调签名无效');
+    if(input.pid!==order.merchant_id||input.type!==order.method||moneyCents(input.money)!==order.amount_cents||input.trade_status!=='TRADE_SUCCESS'||! /^[a-zA-Z0-9_-]{1,128}$/.test(input.trade_no||''))fail(400,'支付回调与订单不匹配');
+    if(order.status==='paid'){if(order.trade_no!==input.trade_no)fail(400,'平台交易号不匹配');return;}
+    if(db.prepare('SELECT id FROM payment_orders WHERE gateway=? AND merchant_id=? AND trade_no=?').get(order.gateway,order.merchant_id,input.trade_no))fail(400,'平台交易号已被使用');
+    db.prepare("UPDATE payment_orders SET status='paid',paid_at=?,paid_until=?,trade_no=? WHERE id=? AND status='pending'").run(now(),now()+30*60000,input.trade_no,order.id);
+  }
+  return {config,saveGate,savePayment,gateAllowed,requireGate,requirePaid,unlock,lock,publicPayment,paidUntil,ensureVisitor,createOrder,orderStatus,notify};
+}
+
 export function createApp({ origin, password, dataDir, encryptionKey, username = 'admin', captchaFactory = createCaptcha, now = Date.now, updateService }) {
   if (!password || password.length < 16) throw new Error('ADMIN_PASSWORD 至少需要 16 个字符，请运行 node setup.mjs。');
   const site = new URL(origin);
@@ -52,6 +148,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
   if (!columns.includes('password_enc')) db.exec("ALTER TABLE accounts ADD COLUMN password_enc TEXT NOT NULL DEFAULT ''");
   if (!columns.includes('listed')) db.exec('ALTER TABLE accounts ADD COLUMN listed INTEGER NOT NULL DEFAULT 0');
   db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  const commerce=commerceService({db,origin,encrypt,decrypt,now});
   const theme = () => db.prepare("SELECT value FROM settings WHERE key = 'theme'").get()?.value || 'couple';
   let auth = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'admin_auth'").get()?.value || 'null');
   const makeAuth = (name,pass,adminPath) => { const salt=randomBytes(16).toString('hex'); return {username:name,salt,passwordHash:scryptSync(pass,salt,32).toString('hex'),adminPath}; };
@@ -102,9 +199,10 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
       chunks.push(chunk);
     }
     const text = Buffer.concat(chunks).toString('utf8');
+    if(updater.locked)fail(503,'系统正在安装更新，请稍后重试');
     if(new URL(req.url,origin).pathname.startsWith('/api/admin/')) admin(req);
     const type = (req.headers['content-type'] || '').split(';')[0].trim();
-    if (type === 'application/x-www-form-urlencoded') return Object.fromEntries(new URLSearchParams(text));
+    if (type === 'application/x-www-form-urlencoded') {const params=new URLSearchParams(text);if([...params.keys()].some(k=>params.getAll(k).length!==1))fail(400,'请求中包含重复参数');return Object.fromEntries(params);}
     if (type !== 'application/json') fail(415, '请使用 JSON 或 POST 表单');
     try {
       const value = JSON.parse(text);
@@ -135,8 +233,21 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
       const ip = req.socket.remoteAddress || 'unknown';
       rate(`all:${ip}`, 600);
       if (req.method === 'GET' && p === '/healthz') { const job=readState(dataDir); return json(res, 200, { ok: true,version:versionAt(root),update:{id:job.id,phase:job.phase} }); }
-      if(updater.locked&&req.method!=='GET') fail(503,'系统正在安装更新，请稍后重试');
-      const files = { '/': 'index.html', [auth.adminPath]: 'admin.html', '/take': 'take.html', '/app.js': 'app.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
+      if(updater.locked&&(req.method!=='GET'||p==='/api/payments/notify')) fail(503,'系统正在安装更新，请稍后重试');
+      if(p==='/api/payments/notify'&&['GET','POST'].includes(req.method)){
+        rate(`payment-notify:${ip}`,120);let input;
+        if(req.method==='GET'){if([...url.searchParams.keys()].some(k=>url.searchParams.getAll(k).length!==1))fail(400,'重复的回调参数');input=Object.fromEntries(url.searchParams);}else input=await body(req);
+        commerce.notify(input);res.setHeader('Content-Type','text/plain; charset=utf-8');return res.end('success');
+      }
+      if(p==='/payment/return'&&req.method==='GET'){
+        const id=url.searchParams.get('out_trade_no')||'';res.writeHead(303,{Location:/^[a-f0-9]{32}$/.test(id)?`/?payment=${id}`:'/'});return res.end();
+      }
+      if(p==='/api/portal/unlock'&&req.method==='POST'){
+        checkBrowser(req);const key=`portal-unlock:${ip}`;if((limits.get(key)?.count||0)>=10)fail(429,'尝试次数过多，请稍后重试');const input=await body(req);
+        try{commerce.unlock(req,res,input.password);}catch(error){if(error.status===403)rate(key,10,15*60000);throw error;}limits.delete(key);return json(res,200,{ok:true});
+      }
+      if(p==='/api/portal/lock'&&req.method==='POST'){checkBrowser(req);commerce.lock(req,res);return json(res,200,{ok:true});}
+      const files = { '/': commerce.gateAllowed(req)?'index.html':'access.html', [auth.adminPath]: 'admin.html', '/take': commerce.gateAllowed(req)?'take.html':'access.html', '/app.js': 'app.js', '/commerce.js':'commerce.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
       if (req.method === 'GET' && files[p]) {
         const name = files[p], ext = path.extname(name);
         res.setHeader('Content-Type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' }[ext]);
@@ -144,15 +255,26 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         return res.end(ext === '.html' ? content.toString().replace('<html lang="zh-CN"', `<html lang="zh-CN" data-theme="${theme()}"`).replaceAll('href="/admin"',`href="${auth.adminPath}"`).replace('rel="icon" href="/favicon.svg"', `rel="icon" href="/${theme() === 'premium' ? 'brand-blue' : 'favicon'}.svg"`) : content);
       }
       if (req.method === 'GET' && p === '/api/catalog') {
+        commerce.requireGate(req);commerce.ensureVisitor(req,res);
         const accounts = db.prepare("SELECT id,name,apple_id FROM accounts WHERE enabled = 1 AND listed = 1 AND password_enc != '' ORDER BY created_at DESC").all();
         return json(res, 200, {
-          accounts: accounts.map(a => ({ id: a.id, name: a.name, maskedId: a.apple_id.includes('@') ? `${a.apple_id[0]}***@${a.apple_id.split('@').pop().replace(/^[^.]+/, '***')}` : `${a.apple_id[0]}••••${a.apple_id.slice(-2)}` })),
-          verification: 'image'
+          accounts: accounts.map(a => ({ id: a.id, name: a.name, paidUntil:commerce.paidUntil(req,a.id),maskedId: a.apple_id.includes('@') ? `${a.apple_id[0]}***@${a.apple_id.split('@').pop().replace(/^[^.]+/, '***')}` : `${a.apple_id[0]}••••${a.apple_id.slice(-2)}` })),
+          verification: 'image',gateEnabled:commerce.config().gate.enabled,payment:commerce.publicPayment()
         });
       }
+      const accountAccess=p.match(/^\/api\/accounts\/([a-f0-9]{32})\/access$/);
+      if(accountAccess&&req.method==='GET'){
+        commerce.requireGate(req);commerce.ensureVisitor(req,res);
+        const account=db.prepare("SELECT id FROM accounts WHERE id=? AND enabled=1 AND listed=1 AND password_enc!=''").get(accountAccess[1]);if(!account)fail(404,'这个账号暂未开放');
+        const until=commerce.paidUntil(req,account.id);return json(res,200,{...commerce.publicPayment(),paymentRequired:commerce.publicPayment().enabled&&!until,paidUntil:until,serverTime:now()});
+      }
+      if(p==='/api/payments/orders'&&req.method==='POST'){checkBrowser(req);commerce.requireGate(req);rate(`payment-create:${ip}`,20);const input=await body(req);commerce.requireGate(req);return json(res,201,commerce.createOrder(req,res,input.accountId,input.method));}
+      const orderStatus=p.match(/^\/api\/payments\/orders\/([a-f0-9]{32})$/);
+      if(orderStatus&&req.method==='GET'){commerce.requireGate(req);return json(res,200,commerce.orderStatus(req,orderStatus[1]));}
       const captcha = p.match(/^\/api\/accounts\/([a-f0-9]{32})\/challenge$/);
       if (captcha && req.method === 'POST') {
         checkBrowser(req); rate(`captcha:${ip}`, 30);
+        commerce.requirePaid(req,captcha[1]);
         const account = db.prepare("SELECT id FROM accounts WHERE id = ? AND enabled = 1 AND listed = 1 AND password_enc != ''").get(captcha[1]);
         if (!account) fail(404, '这个账号暂未开放，请选择其他账号');
         if (challenges.size >= 10000) fail(429, '请求较多，请稍后再试');
@@ -166,16 +288,17 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         const account = db.prepare("SELECT * FROM accounts WHERE id = ? AND enabled = 1 AND listed = 1 AND password_enc != ''").get(reveal[1]);
         if (!account) fail(404, '这个账号暂未开放，请选择其他账号');
         const input = await body(req);
+        const paidUntil=commerce.requirePaid(req,reveal[1]);
         if (typeof input.challengeId !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.challengeId) || typeof input.captchaAnswer !== 'string' || !/^\d{4}$/.test(input.captchaAnswer)) fail(400, '请输入图片上的 4 位数字');
         const proof = challenges.get(input.challengeId);
         challenges.delete(input.challengeId);
         if (!proof || proof.until <= now() || proof.accountId !== account.id || proof.ip !== ip || !equal(proof.answerHash, hash(`${input.challengeId}:${input.captchaAnswer}`))) fail(403, '图片验证码错误或已过期，请换一张重试');
         const fresh = db.prepare('SELECT * FROM accounts WHERE id = ? AND enabled = 1 AND listed = 1').get(account.id);
         if (!fresh || fresh.viewer_hash !== account.viewer_hash || fresh.password_enc !== account.password_enc) fail(409, '账号状态已变更，请重试');
-        const viewer = token(), expiresAt = now() + 10 * 60_000;
+        const viewer = token(), expiresAt = Math.min(now() + 10 * 60_000,paidUntil||Infinity);
         if (catalogSessions.size >= 2000) catalogSessions.delete(catalogSessions.keys().next().value);
         catalogSessions.set(hash(viewer), { id: fresh.id, generation: fresh.viewer_hash, passwordVersion: fresh.password_enc, until: expiresAt });
-        return json(res, 200, { name: fresh.name, appleId: fresh.apple_id, accountPassword: decrypt(fresh.password_enc), note: fresh.note, token: viewer, expiresAt, serverTime: now() });
+        return json(res, 200, { name: fresh.name, appleId: fresh.apple_id, accountPassword: decrypt(fresh.password_enc), note: fresh.note, token: viewer, expiresAt,paidUntil,serverTime: now() });
       }
       if (req.method === 'POST' && p === '/api/login') {
         checkBrowser(req); rate(`login:${ip}`, 10, 15 * 60_000);
@@ -189,6 +312,9 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
       if (p.startsWith('/api/admin/')) {
         admin(req);
         if (req.method !== 'GET') checkBrowser(req);
+        if(p==='/api/admin/commerce'&&req.method==='GET')return json(res,200,commerce.config());
+        if(p==='/api/admin/commerce/gate'&&req.method==='POST'){const input=await body(req);const result=commerce.saveGate(input);challenges.clear();catalogSessions.clear();return json(res,200,result);}
+        if(p==='/api/admin/commerce/payment'&&req.method==='POST'){const input=await body(req);const result=commerce.savePayment(input);challenges.clear();catalogSessions.clear();return json(res,200,result);}
         if(p==='/api/admin/security'&&req.method==='GET') return json(res,200,{username:auth.username,adminPath:auth.adminPath});
         if(p==='/api/admin/security'&&req.method==='POST') {
           rate(`security:${ip}`,5,15*60_000);
@@ -307,6 +433,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         return json(res, 200, { ok: true });
       }
       if (p === '/api/code' && req.method === 'GET') {
+        commerce.requireGate(req);
         rate(`viewer:${ip}`, 120);
         const bearer = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
         let account = bearer ? db.prepare('SELECT * FROM accounts WHERE viewer_hash = ? AND enabled = 1').get(hash(bearer)) : null;
@@ -318,6 +445,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
           }
         }
         if (!account) fail(404, '取码链接无效或已停用，请联系分享者');
+        commerce.requirePaid(req,account.id);
         const code = codes.get(account.id);
         if (code && !code.firstShownAt) {
           code.firstShownAt = now();
@@ -328,7 +456,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
       }
       fail(404, '页面不存在');
     } catch (error) {
-      if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : '服务暂时不可用，请稍后重试' });
+      if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : '服务暂时不可用，请稍后重试',...(error.errorCode?{errorCode:error.errorCode}:{}) });
       else res.end();
       if (!error.status) console.error('Request failed:', error.code || error.name);
     }

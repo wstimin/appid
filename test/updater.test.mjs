@@ -56,6 +56,7 @@ test('update APIs require admin session and matching origin',async t=>{
   assert.equal((await post('/api/admin/updates/check',{},Cookie)).status,200);assert.equal(checks,1);
   assert.equal((await post('/api/admin/updates/install',{version:'1.2.0'},Cookie)).status,202);assert.equal(installs,1);
   assert.equal((await fetch(base+'/data/update-state.json')).status,404);
+  service.locked=true;assert.equal((await fetch(base+'/api/payments/notify?out_trade_no=test')).status,503);service.locked=false;
 });
 
 test('managed updater restarts into the new version and rolls back when the new server cannot boot',{skip:process.env.APP_UPDATE_VALIDATING==='1',timeout:90000},async t=>{
