@@ -57,7 +57,15 @@ jobs:
           with tarfile.open(f'dist/appid-v{version}.tar.gz','r:gz') as source, zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
               for member in source.getmembers():
                   if not member.isfile(): raise ValueError('Unexpected archive member')
-                  out.writestr(member.name,source.extractfile(member).read())
+                  item=zipfile.ZipInfo(member.name)
+                  item.create_system=3
+                  item.external_attr=0o100644 << 16
+                  item.compress_type=zipfile.ZIP_DEFLATED
+                  out.writestr(item,source.extractfile(member).read())
+          with zipfile.ZipFile(target) as check:
+              assert check.testzip() is None
+              assert all((item.external_attr >> 16) & 0o777 == 0o644 for item in check.infolist())
+              assert not any(item.filename.startswith(('data/','.env')) and item.filename != '.env.example' for item in check.infolist())
           target.with_name(target.name+'.sha256').write_text(hashlib.sha256(target.read_bytes()).hexdigest()+'  '+target.name+'\n')
           print('Installation ZIP generated from the verified update package.')
           PY
