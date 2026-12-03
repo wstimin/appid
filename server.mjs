@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCaptcha } from './captcha.mjs';
 import { Updater, versionAt, readState } from './updater.mjs';
+import { loadLocalEnvironment, runtimeConfig, createInstallServer } from './setup.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const token = () => randomBytes(32).toString('base64url');
@@ -486,10 +487,21 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  loadLocalEnvironment();
   const port = Number(process.env.PORT || 3080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT 必须是有效端口');
-  const origin = process.env.APP_ORIGIN || `http://localhost:${port}`;
-  const { server } = createApp({ origin, password: process.env.ADMIN_PASSWORD, username:process.env.ADMIN_USERNAME||'admin', encryptionKey: process.env.DATA_ENCRYPTION_KEY, dataDir: path.resolve(process.env.DATA_DIR || './data') });
-  server.listen(port, process.env.HOST || '127.0.0.1', () => { console.log(`取码站已启动：${origin}\n管理入口请查看首页链接或已保存的自定义后缀`); process.send?.({type:'ready',version:versionAt(root)}); });
+  const dataDir=path.resolve(process.env.DATA_DIR||path.join(root,'data'));
+  let server;
+  function boot() {
+    const config=runtimeConfig(dataDir);
+    ({server}=config?createApp(config):createInstallServer({dataDir,version:versionAt(root),onInstalled:()=>{
+      const installer=server;installer.close(()=>boot());installer.closeIdleConnections();
+    }}));
+    server.listen(port,process.env.HOST||'0.0.0.0',()=>{
+      console.log(config?`取码站已启动：${config.origin}`:`请访问绑定域名完成网页安装。本机地址：http://localhost:${port}/install\n首次安装码位于 data/install-key.txt，请在面板文件管理中查看。`);
+      process.send?.({type:'ready',version:versionAt(root)});
+    });
+  }
+  boot();
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { server.close(); server.closeAllConnections(); });
 }

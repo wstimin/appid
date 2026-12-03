@@ -1,0 +1,76 @@
+name: Test and publish release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: appid-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test application and updater
+        run: npm test
+      - name: Check release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { validVersion } from './release-format.mjs';
+          const version=JSON.parse(readFileSync('package.json')).version;
+          if(!validVersion(version))throw new Error('Invalid package version');
+          const tag='v'+version;
+          if(process.env.GITHUB_REF_TYPE==='tag'&&process.env.GITHUB_REF_NAME!==tag)throw new Error('Tag must match package.json version');
+          const response=await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/releases/tags/${tag}`,{headers:{Authorization:`Bearer ${process.env.GH_TOKEN}`,Accept:'application/vnd.github+json'}});
+          let mode='new';
+          if(response.ok){const release=await response.json();mode=release.draft?'draft':'skip';if(release.draft&&release.target_commitish!==process.env.GITHUB_SHA)throw new Error('Existing draft belongs to another commit; use a new version');}
+          else if(response.status!==404)throw new Error('Release lookup failed: '+response.status);
+          appendFileSync(process.env.GITHUB_OUTPUT,`version=${version}\ntag=${tag}\nmode=${mode}\n`);
+          console.log(mode==='skip'?`${tag} is already published; it will not be overwritten.`:`Preparing ${tag}`);
+          NODE
+      - name: Build update and installation packages
+        if: steps.version.outputs.mode != 'skip'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm run release
+          python3 - <<'PY'
+          import os, tarfile, zipfile, hashlib
+          from pathlib import Path
+          version=os.environ['RELEASE_VERSION']
+          target=Path('dist/code-desk-deploy.zip')
+          with tarfile.open(f'dist/appid-v{version}.tar.gz','r:gz') as source, zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
+              for member in source.getmembers():
+                  if not member.isfile(): raise ValueError('Unexpected archive member')
+                  out.writestr(member.name,source.extractfile(member).read())
+          target.with_name(target.name+'.sha256').write_text(hashlib.sha256(target.read_bytes()).hexdigest()+'  '+target.name+'\n')
+          print('Installation ZIP generated from the verified update package.')
+          PY
+      - name: Publish only after all assets are uploaded
+        if: steps.version.outputs.mode != 'skip'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_MODE: ${{ steps.version.outputs.mode }}
+        run: |
+          if [ "$RELEASE_MODE" = new ]; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "取码台 $RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "dist/appid-v$RELEASE_VERSION.tar.gz" "dist/appid-v$RELEASE_VERSION.tar.gz.sha256" dist/code-desk-deploy.zip dist/code-desk-deploy.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

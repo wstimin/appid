@@ -97,6 +97,7 @@ export class Updater {
       this.step('backing-up',60,'正在备份账号数据和当前程序…'); this.locked=true;
       await this.backupDatabase(path.join(backup,'accounts.sqlite'));
       if(existsSync(path.join(this.root,'.env'))) copyFileSync(path.join(this.root,'.env'),path.join(backup,'.env'));
+      if(existsSync(path.join(this.dataDir,'site-config.json'))) copyFileSync(path.join(this.dataDir,'site-config.json'),path.join(backup,'site-config.json'));
       const manifest=[];
       for(const name of files.keys()) {
         const target=safeTarget(this.root,name),existed=existsSync(target); manifest.push({name,existed});

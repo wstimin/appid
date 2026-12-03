@@ -2,7 +2,9 @@ import { fork } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readState, writeState, restoreUpdate } from './updater.mjs';
+import { loadLocalEnvironment } from './setup.mjs';
 
+loadLocalEnvironment();
 const root=path.dirname(fileURLToPath(import.meta.url)),dataDir=path.resolve(process.env.DATA_DIR||path.join(root,'data'));
 let child,stopping=false,restartRequested=false,bootTimer,recovering=false;
 const pending=()=>['installing','restarting'].includes(readState(dataDir).phase);

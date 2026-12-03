@@ -2,54 +2,27 @@
 
 适用于自己控制的 Apple 账号和接收号码。首页展示账号名称与脱敏信息，访问者输入正确图片验证码后，在弹窗内查看完整账号、密码并获取验证码。华为鸿蒙 4.2 上的 SmsForwarder 收到短信后，通过 HTTPS 上传。包含可用的后端和中文响应式页面，无需 npm 安装依赖。
 
+## 最简单的安装方式：上传后在网页安装（v1.4.0）
+
+下载 [最新版安装包 code-desk-deploy.zip](https://github.com/wstimin/appid/releases/latest/download/code-desk-deploy.zip)。不需要手动生成 `.env`、加密密钥或数据库，也不需要安装 MySQL。
+
+1. 在宝塔 / 1Panel 文件管理中上传并解压安装包，选取解压后直接包含 `package.json` 的目录。
+2. 添加 **Node.js 24 或以上版本**的项目，启动选项选择 **start**，端口填写 **3080**。如果面板要求启动文件，填写 `launcher.mjs`；要求启动命令时填写 `npm start`。首次只需在面板启动一次，启用开机自启。项目是 Node 服务，绑定域名前必须完成这一步。
+3. 给项目绑定域名并启用 HTTPS，代理到应用的 3080 端口。反向代理应保留 `Host` 请求头。1Panel 若将应用与 OpenResty 放在不同容器中，使用面板提供的容器网络地址 / 映射端口，不要把另一容器的 `127.0.0.1` 当作应用地址。没有 Node 24 选项时，先升级运行环境。
+4. 打开域名，自动进入 **安装向导**。在面板文件管理中打开项目的 `data/install-key.txt`，把安装码复制到向导；填写管理员用户名、密码并确认。站点地址自动识别当前访问域名。
+5. 点击 **完成安装，进入首页**。网站自动生成配置、加密密钥和 SQLite 数据库，切换到首页；进入后台，使用刚才设置的账号添加共享账号即可。
+
+安装码用于防止域名刚开放就被他人抢先设置管理员，不会通过网页返回，安装成功后删除。安装完成后 `/install` 不再开放，重复提交不会覆盖配置。配置位于 `data/site-config.json`，数据库位于 `data/accounts.sqlite`，备份时应停止服务并备份整个 `data` 目录；保留配置中的加密密钥。若旧站缺少密钥，程序会要求恢复配置，不会把旧数据库当成新站重新安装。
+
+运行用户需要能读写项目及 `data` 目录，后台更新才能安装新版本；无需使用 root。不要将源码目录设为公开静态站点根目录，也无需向公网开放 3080 端口。已有 `.env` 的旧站自动沿用原配置，升级不会要求重新安装。安装后修改管理员用户名、密码和后台后缀，仍在后台「登录设置」进行。
+
+面板操作参考：[宝塔 Node 项目文档](https://docs.bt.cn/user-guide/site/nodejs/)、[1Panel Node 运行环境文档](https://1panel-dev.github.io/docs/v2/user_manual/websites/node/)。面板菜单和可用运行版本以实际安装版本为准。
+
 ## 在当前电脑打开
 
-需要 Node.js 24 或更高版本。Windows 可以双击 `start.cmd`，或运行：
+安装 Node.js 24+ 后双击 `start.cmd`，访问 http://localhost:3080/，同样进入网页安装向导。也可只运行一次 `npm start`。安装码在本机项目目录的 `data/install-key.txt` 文件中。
 
-```powershell
-node setup.mjs
-npm start
-```
-
-首页是 http://localhost:3080/ ，初始后台是 http://localhost:3080/admin，初始用户名为 `admin`。首次管理密码在本机 `.env` 文件的 `ADMIN_PASSWORD` 一行。首次配置脚本生成强密码及 `DATA_ENCRYPTION_KEY`，更新旧版本时会补充缺少的密钥配置并保留已有值。首次启动后，管理登录设置保存在数据库中；后续请在后台修改，而不是编辑 `.env` 来修改已保存的登录密码。
-
-图片验证码由本站直接生成 PNG 图片并在服务端校验，不依赖第三方人机验证服务或额外密钥。输入图片上的 4 位数字即可查看账号；看不清可以换一张。
-
-电脑上的 localhost 仅供本机预览，手机访问 localhost 指的是手机自身。正式收码需要先部署到你的服务器和 HTTPS 域名。
-
-## 部署方法一：服务器已有宝塔 / 1Panel / Nginx
-
-1. 把项目上传到例如 `/opt/apple-code-desk`，不要把 `.env` 和 `data` 放在公开静态目录，也不要直接把整个项目设为静态网站根目录。
-2. 安装 Node.js 24+，运行 `node setup.mjs` 生成 `.env`。
-3. 修改 `.env`：
-
-```dotenv
-HOST=127.0.0.1
-PORT=3080
-APP_ORIGIN=https://你的域名
-ADMIN_PASSWORD=这里保留自动生成的强密码或设置至少16字符的新密码
-DATA_DIR=/opt/apple-code-desk/data
-DATA_ENCRYPTION_KEY=保留setup生成的64位十六进制密钥
-```
-
-`APP_ORIGIN` 必须与浏览器和手机实际使用的域名一致，不带结尾斜线、不带路径。公网必须使用 HTTPS。
-
-4. 在面板中创建 Node 项目或进程守护，工作目录设为项目目录，启动命令是 `npm start`（启动更新守护进程 `launcher.mjs`）。启用后台更新需要运行用户能读写项目源码及 `data` 文件夹，不需要 root 权限。不要使用静态站点方式运行。
-5. 域名解析到服务器，在面板中申请 HTTPS 证书，添加反向代理到 `http://127.0.0.1:3080`，HTTP 自动跳转 HTTPS。无需对公网开放 3080 端口。
-6. 访问 `https://你的域名/admin`，登录后添加账号。
-
-Nginx 的反向代理主体如下（在面板配置的 HTTPS server 块内）：
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:3080;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 16k;
-}
-```
-
-`GET /healthz` 返回健康状态。数据库是 `data/accounts.sqlite`；备份时停止服务再复制。验证码不会写入数据库，重启后会清空。首次添加的账号列表也是空的，没有预置账号或可公开使用的密码。
+`localhost` 仅供本机预览；手机上的 localhost 指手机自身。正式使用请在绑定的 HTTPS 域名完成安装。图片验证码由本站生成 PNG 并在服务端校验，不依赖第三方人机验证。
 
 ## 部署方法二：全新服务器使用 Docker
 
@@ -79,22 +52,22 @@ Caddy 自动申请 HTTPS。账号数据库保存在 `app_data` 卷中，重建�
 
 选择新版本 → **一键更新**，弹窗依次显示下载校验、检查测试、备份安装、重启检查的进度。成功后自动刷新并要求重新登录。更新只写入程序文件，保留 `.env`、账号、加密密钥、主题及登录设置。运行进程需要能连接 GitHub，以及读写项目目录。若提示启动方式不支持，改用 `npm start` 或本版 Docker 启动，再检查更新。
 
-更新包先校验 SHA-256，拒绝路径越界、链接和运行数据文件，并先在临时目录运行新版本测试。安装前使用 SQLite 在线备份数据库，并备份原程序和 `.env`，保存在 `DATA_DIR/update-backups/<更新编号>/`。新版本不能正常启动时，守护进程自动恢复原代码与更新前数据库；弹窗提示失败，不会冒充成功。备份包含敏感信息，请按数据库同等标准保护，确认更新正常后可自行归档历史备份。
+更新包先校验 SHA-256，拒绝路径越界、链接和运行数据文件，并先在临时目录运行新版本测试。安装前使用 SQLite 在线备份数据库，并备份原程序、`.env` 和网页安装配置 `site-config.json`，保存在 `DATA_DIR/update-backups/<更新编号>/`。新版本不能正常启动时，守护进程自动恢复原代码与更新前数据库；弹窗提示失败，不会冒充成功。备份包含敏感信息，请按数据库同等标准保护，确认更新正常后可自行归档历史备份。
 
 安装和重启期间会短暂停止收码，内存中的旧验证码会清空，请在更新完成后重新请求短信。更新服务依然按单进程运行，不支持 cluster、多副本或多个不同版本共享同一数据库。
 
-## 发布新版本（维护者）
+## 自动打包发布与后台手动更新
 
-1. 修改 `package.json` 的版本号，例如 `1.2.0`，运行 `npm test`。
-2. 提交并推送到 `https://github.com/wstimin/appid`。
-3. 运行 `npm run release`，生成 `dist/appid-v1.2.0.tar.gz` 和同名 `.sha256` 文件。打包采用明确的文件清单，不包含 `.env`、数据库、预览截图或测试临时数据。
-4. 创建正式 GitHub Release，标签为 `v1.2.0`，上传这两个文件。使用 GitHub CLI 的示例：
+仓库内置 `.github/workflows/release.yml`。每次迭代只需将 `package.json` 版本号递增并推送到 `main`；GitHub Actions 自动运行测试、生成以下文件并发布对应版本：
 
-```sh
-gh release create v1.2.0 dist/appid-v1.2.0.tar.gz dist/appid-v1.2.0.tar.gz.sha256 --repo wstimin/appid --target main --title "v1.2.0" --notes-file release-notes.md
-```
+- `code-desk-deploy.zip`：宝塔 / 1Panel 全新安装使用，附 SHA-256 校验文件。
+- `appid-v版本号.tar.gz` 及同名 `.sha256`：已部署站点的后台更新使用。
 
-后台下一次检查即可发现版本，也可以立即手动检查。版本号必须递增，预发布版和没有完整更新包的 Release 不提供一键安装。未来若引入新的运行依赖、需要更高 Node.js 版本或必须修改宿主机环境，应另行提供部署步骤，不能只修改版本号。
+无需手工打包或上传附件。工作流也支持推送与版本号一致的 `v*` 标签，以及在 GitHub Actions 中手动运行。已经正式发布的版本不会覆盖；失败的草稿只允许从同一提交重新运行，全部附件上传完成后才转为正式发布。使用 GitHub 自带的工作流令牌，无需额外填写个人 Token。
+
+网站后台 → **系统更新** → **检查更新** → 选择最新版本 → **一键更新**。安装弹窗显示下载、校验、备份、安装、重启进度，成功后刷新网页。网站不会自行升级，是否安装由管理员决定。没有递增版本号的源码提交只运行检查，不会覆盖旧安装包。
+
+打包使用明确文件清单，不包含 `.env`、`data`、预览截图或测试临时数据。GitHub Actions 日志可查看构建是否成功；服务器需要能访问 GitHub 才能检测、下载更新。未来若引入新运行环境要求，需要另行提供迁移步骤。
 
 ## 图片验证码
 
