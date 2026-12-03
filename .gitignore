@@ -1,0 +1,10 @@
+.env
+data/
+*.log
+node_modules/
+.qa/
+dist/
+*.zip
+preview/
+design-review/
+*.update-tmp

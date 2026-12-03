@@ -1,0 +1,9 @@
+.env
+data
+.git
+.qa
+node_modules
+*.zip
+preview
+dist
+design-review

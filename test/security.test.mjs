@@ -1,0 +1,35 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync,mkdtempSync,rmSync,readFileSync } from 'node:fs';
+import path from 'node:path';
+import { createApp } from '../server.mjs';
+
+test('login settings immediately retire the old route, credentials and all sessions, and survive restart',async t=>{
+  const qa=path.resolve('.qa');mkdirSync(qa,{recursive:true});const dataDir=mkdtempSync(path.join(qa,'code-desk-security-'));
+  const password='old-test-password-1234',nextPassword='new-test-password-5678',origin='https://secure.example';
+  let server,base;
+  const start=async()=>{({server}=createApp({origin,password,encryptionKey:'d4'.repeat(32),dataDir}));server.listen(0,'127.0.0.1');await once(server,'listening');base=`http://127.0.0.1:${server.address().port}`;};
+  const stop=async()=>{if(server?.listening){const done=once(server,'close');server.close();server.closeAllConnections();await done;}};
+  t.after(async()=>{await stop();assert.equal(path.dirname(dataDir),qa);assert.match(path.basename(dataDir),/^code-desk-security-/);rmSync(dataDir,{recursive:true,force:true});});
+  await start();
+  const post=(url,data,cookie,headers={})=>fetch(base+url,{method:'POST',headers:{Origin:origin,'X-App-Request':'1','Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...headers},body:JSON.stringify(data)});
+  const login=async(username='admin',pass=password,loginPath='/admin')=>post('/api/login',{username,password:pass,loginPath});
+  const one=await login(),two=await login();const cookie=one.headers.get('set-cookie').split(';')[0],other=two.headers.get('set-cookie').split(';')[0];
+  const input={username:'new-admin',adminPath:'/my-secret-admin',currentPassword:password,newPassword:nextPassword};
+  assert.equal((await post('/api/admin/security',input)).status,401);
+  assert.equal((await post('/api/admin/security',input,cookie,{Origin:'https://evil.example'})).status,403);
+  assert.equal((await post('/api/admin/security',{...input,currentPassword:'bad'},cookie)).status,403);
+  assert.equal((await post('/api/admin/security',{...input,adminPath:'/api'},cookie)).status,400);
+  assert.equal((await post('/api/admin/security',{...input,newPassword:'short'},cookie)).status,400);
+  const saved=await post('/api/admin/security',input,cookie);assert.equal(saved.status,200);assert.deepEqual(await saved.json(),{ok:true,loginPath:'/my-secret-admin'});
+  for(const Cookie of [cookie,other]) assert.equal((await fetch(base+'/api/admin/accounts',{headers:{Cookie}})).status,401);
+  assert.equal((await fetch(base+'/admin')).status,404);assert.equal((await fetch(base+'/my-secret-admin')).status,200);
+  assert.match(await (await fetch(base+'/')).text(),/href="\/my-secret-admin"/);
+  assert.equal((await login()).status,401);assert.equal((await login('new-admin',password,'/my-secret-admin')).status,401);
+  assert.equal((await login('new-admin',nextPassword,'/admin')).status,401);
+  assert.equal((await login('admin',nextPassword,'/my-secret-admin')).status,401);
+  assert.equal((await login('new-admin',nextPassword,'/my-secret-admin')).status,200);
+  const bytes=readFileSync(path.join(dataDir,'accounts.sqlite'));assert.ok(!bytes.includes(Buffer.from(password)));assert.ok(!bytes.includes(Buffer.from(nextPassword)));
+  await stop();await start();assert.equal((await fetch(base+'/admin')).status,404);assert.equal((await login('new-admin',nextPassword,'/my-secret-admin')).status,200);
+});
