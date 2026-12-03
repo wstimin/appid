@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
-const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#${name}"></use></svg>`;
+const assetVersion=encodeURIComponent(document.documentElement.dataset.version||'');
+const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg?v=${assetVersion}#${name}"></use></svg>`;
 const codeDigits = value => [...(value || '——————')].map(digit => `<span>${esc(digit)}</span>`).join('');
 const region = name => [['香港','HK'],['美国','US'],['日本','JP'],['新加坡','SG'],['英国','UK'],['台湾','TW']].find(([label]) => name.includes(label))?.[1] || 'ID';
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -287,7 +288,9 @@ if (document.body.dataset.page === 'admin') {
   async function loadCatalog() {
     $('refresh-catalog').disabled = true;
     try {
-      const result = await api('/api/catalog'); catalog = result.accounts;paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
+      let result;const initial=$('initial-catalog');
+      if(initial){try{result=JSON.parse(initial.textContent);}catch{}initial.remove();}
+      result ||= await api('/api/catalog');catalog = result.accounts;paymentConfig=result.payment||{enabled:false};$('lock-portal').hidden=!result.gateEnabled;
       $('how-verify-title').textContent=paymentConfig.enabled?'支付解锁并验证':'输入图片验证码';$('how-verify-copy').textContent=paymentConfig.enabled?'支付解锁所选账号 30 分钟，再输入图片验证码。':'完成验证，在弹窗中复制账号与密码。';
       $('catalog-error').textContent = '';
       renderCatalog();if(!returnHandled){returnHandled=true;await resumePayment();}
@@ -303,7 +306,14 @@ if (document.body.dataset.page === 'admin') {
       const result = await api(`/api/accounts/${selected.id}/challenge`, { method: 'POST', data: {} });
       if (epoch !== modalEpoch || !$('account-dialog').open) return;
       challengeId = result.id; $('captcha-image').src = result.image; $('captcha-image').hidden = false;
-    } catch (error) { if (epoch === modalEpoch) $('verify-error').textContent = error.message; }
+    } catch (error) {
+      if(epoch!==modalEpoch)return;
+      if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();
+      if(error.errorCode==='PAYMENT_REQUIRED'){
+        try{const state=await api(`/api/accounts/${selected.id}/access`);if(epoch===modalEpoch&&state.paymentRequired){showPayment(state);return;}}catch(failure){if(epoch===modalEpoch)$('verify-error').textContent=failure.message;return;}
+      }
+      $('verify-error').textContent=error.message;
+    }
     finally { if (epoch === modalEpoch) { $('retry-challenge').disabled = false; $('refresh-image').disabled = false; } }
   }
   function tick() {
@@ -341,7 +351,7 @@ if (document.body.dataset.page === 'admin') {
   $('catalog-search').addEventListener('input', renderCatalog);
   $('refresh-catalog').addEventListener('click', loadCatalog);
   $('lock-portal').addEventListener('click',async()=>{try{await api('/api/portal/lock',{method:'POST',data:{}});location.reload();}catch(error){toast(error.message);}});
-  function showAccessSection(name){for(const section of ['payment','verify','credentials'])$(section+'-section').hidden=section!==name;}
+  function showAccessSection(name){for(const section of ['payment','verify','credentials','access-loading'])$(section+'-section').hidden=section!==name;}
   function showPayment(state){
     showAccessSection('payment');$('account-price').textContent=state.amount;$('payment-status').textContent='';$('start-payment').disabled=false;$('start-payment').textContent='前往支付';$('check-payment').hidden=!paymentOrder;
     const labels={alipay:'支付宝',wxpay:'微信支付',qqpay:'QQ 钱包'};
@@ -354,14 +364,16 @@ if (document.body.dataset.page === 'admin') {
   }
   async function openAccount(account,orderId=null){
     selected=account;clearModal();paymentOrder=orderId;$('dialog-account-name').textContent=account.name;$('credential-error').textContent='';$('get-modal-code').disabled=false;wipeCode('在 App Store 登录界面请求短信后，再点击获取。');
-    showPayment({...paymentConfig,methods:paymentConfig.methods||['alipay'],amount:paymentConfig.amount||'—'});$('start-payment').disabled=true;$('payment-status').textContent='正在检查账号访问权限…';
+    showAccessSection('access-loading');$('access-loading-error').textContent='';
     if(!$('account-dialog').open)$('account-dialog').showModal();const epoch=modalEpoch;
+    if(!paymentConfig.enabled)return showVerification({});
     try{
       const state=await api(`/api/accounts/${account.id}/access`);if(epoch!==modalEpoch)return;
       if(state.paymentRequired){showPayment(state);if(orderId){$('payment-status').textContent='正在查询支付结果…';checkPayment();paymentPoll=setInterval(()=>{if(!document.hidden)checkPayment();},2500);}}
       else await showVerification(state);
-    }catch(error){if(epoch!==modalEpoch)return;if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('payment-error').textContent=error.message;}
+    }catch(error){if(epoch!==modalEpoch)return;if(error.errorCode==='HOME_PASSWORD_REQUIRED')return location.reload();$('access-loading-error').textContent=error.message;}
   }
+  $('retry-access').addEventListener('click',()=>{if(selected)openAccount(selected);});
   async function checkPayment(){
     if(!paymentOrder||!selected)return;const epoch=modalEpoch;
     try{
@@ -458,7 +470,7 @@ if (document.body.dataset.page === 'admin') {
     } catch (error) {
       clearCode('暂时无法获取验证码'); $('take-error').textContent = error.status === 404 ? error.message : '连接中断，正在自动重试。请检查网络或点击立即刷新。';
       $('take-state').textContent = error.status === 404 ? '不可用' : '连接中断'; $('take-state').classList.add('disabled');
-      if ([402,403,404].includes(error.status)) { $('take-name').textContent = error.status===402?'请从首页解锁账号':error.status===403?'需要首页访问密码':'链接不可用'; $('take-apple').textContent = '—'; $('take-phone').textContent = error.status===404?'请联系分享者':'点击上方取码台返回首页'; $('copy-apple').disabled = true; $('take-note').hidden = true;$('take-error').textContent=error.message; }
+      if ([402,403,404].includes(error.status)) { $('take-name').textContent = error.status===402?'请从首页解锁账号':error.status===403?'需要首页访问密码':'链接不可用'; $('take-apple').textContent = '—'; $('take-phone').textContent = error.status===404?'请联系分享者':'点击上方shiye专属id返回首页'; $('copy-apple').disabled = true; $('take-note').hidden = true;$('take-error').textContent=error.message; }
     } finally { busy = false; $('refresh-code').disabled = false; }
   }
   $('copy-code').addEventListener('click', () => { if (current?.code && current.expiresAt > Date.now() + offset) copy(current.code); else countdown(); });

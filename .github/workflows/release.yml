@@ -78,7 +78,7 @@ jobs:
           RELEASE_MODE: ${{ steps.version.outputs.mode }}
         run: |
           if [ "$RELEASE_MODE" = new ]; then
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "取码台 $RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "shiye专属id $RELEASE_TAG" --generate-notes
           fi
           gh release upload "$RELEASE_TAG" "dist/appid-v$RELEASE_VERSION.tar.gz" "dist/appid-v$RELEASE_VERSION.tar.gz.sha256" dist/code-desk-deploy.zip dist/code-desk-deploy.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -7,7 +7,7 @@ import { createApp } from '../server.mjs';
 
 test('login settings immediately retire the old route, credentials and all sessions, and survive restart',async t=>{
   const qa=path.resolve('.qa');mkdirSync(qa,{recursive:true});const dataDir=mkdtempSync(path.join(qa,'code-desk-security-'));
-  const password='old-test-password-1234',nextPassword='new-test-password-5678',origin='https://secure.example';
+  const password='old-test-password-1234',nextPassword='Admin123',origin='https://secure.example';
   let server,base;
   const start=async()=>{({server}=createApp({origin,password,encryptionKey:'d4'.repeat(32),dataDir}));server.listen(0,'127.0.0.1');await once(server,'listening');base=`http://127.0.0.1:${server.address().port}`;};
   const stop=async()=>{if(server?.listening){const done=once(server,'close');server.close();server.closeAllConnections();await done;}};
@@ -25,7 +25,7 @@ test('login settings immediately retire the old route, credentials and all sessi
   const saved=await post('/api/admin/security',input,cookie);assert.equal(saved.status,200);assert.deepEqual(await saved.json(),{ok:true,loginPath:'/my-secret-admin'});
   for(const Cookie of [cookie,other]) assert.equal((await fetch(base+'/api/admin/accounts',{headers:{Cookie}})).status,401);
   assert.equal((await fetch(base+'/admin')).status,404);assert.equal((await fetch(base+'/my-secret-admin')).status,200);
-  assert.match(await (await fetch(base+'/')).text(),/href="\/my-secret-admin"/);
+  assert.ok(!(await (await fetch(base+'/')).text()).includes('/my-secret-admin'));
   assert.equal((await login()).status,401);assert.equal((await login('new-admin',password,'/my-secret-admin')).status,401);
   assert.equal((await login('new-admin',nextPassword,'/admin')).status,401);
   assert.equal((await login('admin',nextPassword,'/my-secret-admin')).status,401);

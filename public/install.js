@@ -11,7 +11,7 @@ async function check(){
   try{
     const response=await fetch('/api/install/status',{cache:'no-store'}),status=await response.json();
     if(!response.ok)throw new Error(status.error||'无法检查环境');
-    field('install-version').textContent='取码台 v'+status.version;
+    field('install-version').textContent='shiye专属id v'+status.version;
     const secure=location.protocol==='https:'||['localhost','127.0.0.1','[::1]'].includes(location.hostname);
     field('install-checks').textContent=!status.ready?'数据目录不可写，请在面板中调整项目目录权限。':!secure?'请绑定域名并启用 HTTPS，然后重新访问安装页面。':`环境就绪 · Node.js ${status.node} · 数据目录可写`;
     field('install-checks').classList.toggle('failed',!status.ready||!secure);field('install-submit').disabled=!status.ready||!secure;

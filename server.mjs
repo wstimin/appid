@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createCaptcha } from './captcha.mjs';
 import { Updater, versionAt, readState } from './updater.mjs';
 import { loadLocalEnvironment, runtimeConfig, createInstallServer } from './setup.mjs';
+import { gzipSync } from 'node:zlib';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const token = () => randomBytes(32).toString('base64url');
@@ -88,7 +89,7 @@ function commerceService({db,origin,encrypt,decrypt,now}) {
   }
   function lock(req,res){db.prepare('DELETE FROM portal_sessions WHERE token_hash=?').run(hash(getCookie(req,'desk_gate')));setCookie(res,'desk_gate','',0);}
   function checkoutUrl(order){
-    const params={pid:order.merchant_id,type:order.method,out_trade_no:order.id,notify_url:origin+'/api/payments/notify',return_url:origin+'/payment/return',name:'共享账号访问（30分钟）',money:moneyText(order.amount_cents),sitename:'取码台'};
+    const params={pid:order.merchant_id,type:order.method,out_trade_no:order.id,notify_url:origin+'/api/payments/notify',return_url:origin+'/payment/return',name:'专属账号访问（30分钟）',money:moneyText(order.amount_cents),sitename:'shiye专属id'};
     params.sign=epaySign(params,decrypt(order.key_enc));params.sign_type='MD5';return order.gateway+'?'+new URLSearchParams(params);
   }
   function createOrder(req,res,id,method){
@@ -118,7 +119,7 @@ function commerceService({db,origin,encrypt,decrypt,now}) {
 }
 
 export function createApp({ origin, password, dataDir, encryptionKey, username = 'admin', captchaFactory = createCaptcha, now = Date.now, updateService }) {
-  if (!password || password.length < 16) throw new Error('ADMIN_PASSWORD 至少需要 16 个字符，请运行 node setup.mjs。');
+  if (typeof password!=='string'||password.length<8||password.length>256) throw new Error('ADMIN_PASSWORD 需要 8–256 个字符。');
   const site = new URL(origin);
   if (site.origin !== origin || site.username || site.password) throw new Error('APP_ORIGIN 只能是网站源地址，例如 https://codes.example.com，不带路径或结尾斜线。');
   if (site.protocol !== 'https:' && !(site.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname))) throw new Error('公网 APP_ORIGIN 必须使用 HTTPS。');
@@ -152,8 +153,8 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
   const commerce=commerceService({db,origin,encrypt,decrypt,now});
   const theme = () => db.prepare("SELECT value FROM settings WHERE key = 'theme'").get()?.value || 'couple';
   let notices = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'site_notices'").get()?.value || 'null') || {
-    revision: 'default-v1', bannerEnabled: true, bannerText: '共享账号仅限 App Store 下载应用。禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。',
-    popupEnabled: true, popupTitle: '使用前，请先看这里', popupText: '共享账号仅限 App Store 下载应用使用。\n禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。\n请先阅读登录教程，再取用账号。'
+    revision: 'default-v1', bannerEnabled: true, bannerText: '专属账号仅限 App Store 下载应用。禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。',
+    popupEnabled: true, popupTitle: '使用前，请先看这里', popupText: '专属账号仅限 App Store 下载应用使用。\n禁止在系统设置、iCloud 或设备激活页面登录，否则锁机概不负责。\n请先阅读登录教程，再取用账号。'
   };
   function saveNotices(input) {
     if(typeof input.bannerEnabled!=='boolean'||typeof input.popupEnabled!=='boolean')fail(400,'公告开关格式不正确');
@@ -236,6 +237,13 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
   };
   const cookie = (value, age) => `desk_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${site.protocol === 'https:' ? '; Secure' : ''}`;
   const revokeCatalog = id => { for (const [key, value] of catalogSessions) if (value.id === id) catalogSessions.delete(key); };
+  const assetVersion=versionAt(root),staticCache=new Map();
+  const versionAssets=text=>text.replace(/(\/(?:[a-zA-Z0-9_-]+\.)+(?:js|css|svg|png|webp))(?=["'#)\s])/g,`$1?v=${assetVersion}`);
+  const catalogData=req=>{
+    const payment=commerce.publicPayment();
+    const accounts=db.prepare("SELECT id,name,apple_id FROM accounts WHERE enabled=1 AND listed=1 AND password_enc!='' ORDER BY created_at DESC").all();
+    return {notices,accounts:accounts.map(a=>({id:a.id,name:a.name,paidUntil:payment.enabled?commerce.paidUntil(req,a.id):null,maskedId:a.apple_id.includes('@')?`${a.apple_id[0]}***@${a.apple_id.split('@').pop().replace(/^[^.]+/,'***')}`:`${a.apple_id[0]}••••${a.apple_id.slice(-2)}`})),verification:'image',gateEnabled:commerce.config().gate.enabled,payment};
+  };
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -263,21 +271,34 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
         try{commerce.unlock(req,res,input.password);}catch(error){if(error.status===403)rate(key,10,15*60000);throw error;}limits.delete(key);return json(res,200,{ok:true});
       }
       if(p==='/api/portal/lock'&&req.method==='POST'){checkBrowser(req);commerce.lock(req,res);return json(res,200,{ok:true});}
-      const files = { '/': commerce.gateAllowed(req)?'index.html':'access.html', [auth.adminPath]: 'admin.html', '/take': commerce.gateAllowed(req)?'take.html':'access.html', '/app.js': 'app.js', '/commerce.js':'commerce.js', '/notices.js':'notices.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
+      const files = { '/': commerce.gateAllowed(req)?'index.html':'access.html', [auth.adminPath]: 'admin.html', '/take': commerce.gateAllowed(req)?'take.html':'access.html', '/app.js': 'app.js', '/commerce.js':'commerce.js', '/notices.js':'notices.js', '/style.css': 'style.css', '/home.css': 'home.css', '/favicon.svg': 'favicon.svg', '/couple-cats.png': 'couple-cats.png', '/couple-cats.webp':'couple-cats.webp', '/brand-blue.svg': 'brand-blue.svg', '/icons.svg': 'icons.svg', '/letter.svg': 'letter.svg', '/love-lock.svg': 'love-lock.svg' };
       if (req.method === 'GET' && files[p]) {
         const name = files[p], ext = path.extname(name);
-        res.setHeader('Content-Type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' }[ext]);
-        const content = readFileSync(path.join(root, 'public', name));
-        return res.end(ext === '.html' ? content.toString().replace('<html lang="zh-CN"', `<html lang="zh-CN" data-theme="${theme()}"`).replaceAll('href="/admin"',`href="${auth.adminPath}"`).replace('rel="icon" href="/favicon.svg"', `rel="icon" href="/${theme() === 'premium' ? 'brand-blue' : 'favicon'}.svg"`) : content);
+        res.setHeader('Content-Type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp':'image/webp' }[ext]);
+        if(ext==='.html'){
+          let content=readFileSync(path.join(root,'public',name)).toString().replace('<html lang="zh-CN"',`<html lang="zh-CN" data-version="${assetVersion}" data-theme="${theme()}"`).replaceAll('href="/admin"',`href="${auth.adminPath}"`).replace('rel="icon" href="/favicon.svg"',`rel="icon" href="/${theme()==='premium'?'brand-blue':'favicon'}.svg"`);
+          content=versionAssets(content);
+          if(name==='index.html'){
+            commerce.ensureVisitor(req,res);
+            content=content.replace('</head>',`<script id="initial-catalog" type="application/json">${JSON.stringify(catalogData(req)).replaceAll('<','\\u003c')}</script></head>`);
+          }
+          return res.end(content);
+        }
+        if(!staticCache.has(name)){
+          let content=readFileSync(path.join(root,'public',name));if(ext==='.css')content=Buffer.from(versionAssets(content.toString()));
+          const compressed=['.js','.css','.svg'].includes(ext)?gzipSync(content):null;
+          staticCache.set(name,{content,compressed,etag:`W/"${hash(content)}"`});
+        }
+        const asset=staticCache.get(name);res.setHeader('ETag',asset.etag);res.setHeader('Vary','Accept-Encoding');
+        res.setHeader('Cache-Control',url.searchParams.get('v')===assetVersion?'public, max-age=31536000, immutable':'public, max-age=0, must-revalidate');
+        if(req.headers['if-none-match']?.split(/,\s*/).includes(asset.etag)){res.statusCode=304;return res.end();}
+        const acceptsGzip=(req.headers['accept-encoding']||'').split(',').some(value=>/^gzip(?:\s*;|\s*$)/i.test(value.trim())&&!/;\s*q=0(?:\.0*)?\s*$/i.test(value));
+        if(asset.compressed&&acceptsGzip){res.setHeader('Content-Encoding','gzip');return res.end(asset.compressed);}
+        return res.end(asset.content);
       }
       if (req.method === 'GET' && p === '/api/catalog') {
         commerce.requireGate(req);commerce.ensureVisitor(req,res);
-        const accounts = db.prepare("SELECT id,name,apple_id FROM accounts WHERE enabled = 1 AND listed = 1 AND password_enc != '' ORDER BY created_at DESC").all();
-        return json(res, 200, {
-          notices,
-          accounts: accounts.map(a => ({ id: a.id, name: a.name, paidUntil:commerce.paidUntil(req,a.id),maskedId: a.apple_id.includes('@') ? `${a.apple_id[0]}***@${a.apple_id.split('@').pop().replace(/^[^.]+/, '***')}` : `${a.apple_id[0]}••••${a.apple_id.slice(-2)}` })),
-          verification: 'image',gateEnabled:commerce.config().gate.enabled,payment:commerce.publicPayment()
-        });
+        return json(res,200,catalogData(req));
       }
       const accountAccess=p.match(/^\/api\/accounts\/([a-f0-9]{32})\/access$/);
       if(accountAccess&&req.method==='GET'){
@@ -341,7 +362,7 @@ export function createApp({ origin, password, dataDir, encryptionKey, username =
           if(!correctPassword(input.currentPassword)) fail(403,'当前管理密码不正确');
           if(typeof input.username!=='string'||! /^[\p{L}\p{N}_.@-]{3,64}$/u.test(input.username)) fail(400,'用户名需为 3–64 位文字、数字或 _ . @ -');
           if(typeof input.adminPath!=='string'||!/^\/[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}$/.test(input.adminPath)||['/api','/take','/healthz','/public','/data','/scripts','/test','/dist'].includes(input.adminPath.toLowerCase())) fail(400,'登录地址后缀需为 3–64 位字母、数字、下划线或连字符，且不能使用保留地址');
-          if(input.newPassword!==''&&input.newPassword!==undefined&&(typeof input.newPassword!=='string'||input.newPassword.length<16||input.newPassword.length>256)) fail(400,'新密码需要 16–256 个字符');
+          if(input.newPassword!==''&&input.newPassword!==undefined&&(typeof input.newPassword!=='string'||input.newPassword.length<8||input.newPassword.length>256)) fail(400,'新密码需要 8–256 个字符');
           const next=input.newPassword?makeAuth(input.username,input.newPassword,input.adminPath):{...auth,username:input.username,adminPath:input.adminPath};
           saveAuth(next); auth=next; sessions.clear(); res.setHeader('Set-Cookie',cookie('',0));
           return json(res,200,{ok:true,loginPath:auth.adminPath});

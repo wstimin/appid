@@ -17,7 +17,7 @@ test('web installation checks ownership and origin, persists once, then boots th
   const dataDir=temp();let called=0;const {server}=createInstallServer({dataDir,onInstalled:()=>called++,version:'1.4.0'});
   server.listen(0,'127.0.0.1');await once(server,'listening');t.after(async()=>{await close(server);remove(dataDir);});const base=`http://127.0.0.1:${server.address().port}`;
   const installKey=readFileSync(path.join(dataDir,'install-key.txt'),'utf8');
-  const info={installKey,origin:base,username:'owner',password:'test-web-admin-password',confirmPassword:'test-web-admin-password'};
+  const info={installKey,origin:base,username:'owner',password:'Admin123',confirmPassword:'Admin123'};
   const post=(input,headers={})=>fetch(base+'/api/install',{method:'POST',headers:{Origin:base,'X-App-Request':'1','Content-Type':'application/json',...headers},body:JSON.stringify(input)});
   assert.equal(runtimeConfig(dataDir,{}),null);
   const redirect=await fetch(base+'/',{redirect:'manual'});assert.equal(redirect.status,302);assert.equal(redirect.headers.get('location'),'/install');
@@ -57,7 +57,7 @@ test('launcher needs no env file: redirects to wizard, starts homepage after ins
   t.after(async()=>{await stop();remove(root);});
   const wait=async predicate=>{for(let i=0;i<80;i++){try{const state=await(await fetch(origin+'/healthz',{signal:AbortSignal.timeout(500)})).json();if(predicate(state))return;}catch{}await new Promise(r=>setTimeout(r,100));}assert.fail(output);};
   start();await wait(s=>s.needsInstall);assert.ok(!existsSync(path.join(root,'.env')));
-  const password='launcher-web-install-password',installKey=readFileSync(path.join(dataDir,'install-key.txt'),'utf8');
+  const password='Admin123',installKey=readFileSync(path.join(dataDir,'install-key.txt'),'utf8');
   const post=(url,data)=>fetch(origin+url,{method:'POST',headers:{Origin:origin,'X-App-Request':'1','Content-Type':'application/json'},body:JSON.stringify(data)});
   assert.equal((await post('/api/install',{installKey,origin,username:'webadmin',password,confirmPassword:password})).status,201);
   await wait(s=>s.ok&&!s.needsInstall);assert.equal((await fetch(origin+'/')).status,200);assert.equal((await fetch(origin+'/install')).status,404);

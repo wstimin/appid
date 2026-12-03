@@ -41,7 +41,7 @@ test('complete signed SMS flow, authorization, isolation, expiry and persistence
   await start();
   await t.test('static pages, CSP, no source or data exposure', async () => {
     for (const url of ['/', '/admin', '/take', '/style.css', '/app.js']) {
-      const response = await fetch(base + url); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store'); assert.ok(response.headers.get('content-security-policy'));
+      const response = await fetch(base + url); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), /\.(css|js)$/.test(url)?'public, max-age=0, must-revalidate':'no-store'); assert.ok(response.headers.get('content-security-policy'));
     }
     for (const url of ['/.env', '/data/accounts.sqlite', '/server.mjs']) assert.equal((await fetch(base + url)).status, 404);
     assert.equal((await request('/api/admin/accounts', { auth: false })).response.status, 401);

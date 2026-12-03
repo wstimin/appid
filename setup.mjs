@@ -13,7 +13,7 @@ export function runtimeConfig(dataDir,env=process.env) {
   const configPath=path.join(dataDir,'site-config.json');
   if(existsSync(configPath)) {
     let value;try{value=JSON.parse(readFileSync(configPath,'utf8'));}catch{throw new Error('安装配置无法读取，请恢复 data/site-config.json，不要重新安装。');}
-    if(!value||value.format!==1||typeof value.origin!=='string'||typeof value.password!=='string'||value.password.length<16||! /^[a-f0-9]{64}$/i.test(value.encryptionKey||'')||! /^[\p{L}\p{N}_.@-]{3,64}$/u.test(value.username||''))throw new Error('安装配置不完整，请恢复 data/site-config.json，不要重新安装。');
+    if(!value||value.format!==1||typeof value.origin!=='string'||typeof value.password!=='string'||value.password.length<8||! /^[a-f0-9]{64}$/i.test(value.encryptionKey||'')||! /^[\p{L}\p{N}_.@-]{3,64}$/u.test(value.username||''))throw new Error('安装配置不完整，请恢复 data/site-config.json，不要重新安装。');
     return {origin:value.origin,password:value.password,username:value.username,encryptionKey:value.encryptionKey,dataDir};
   }
   if(env.ADMIN_PASSWORD&&env.DATA_ENCRYPTION_KEY)return {origin:env.APP_ORIGIN||`http://localhost:${env.PORT||3080}`,password:env.ADMIN_PASSWORD,username:env.ADMIN_USERNAME||'admin',encryptionKey:env.DATA_ENCRYPTION_KEY,dataDir};
@@ -59,7 +59,7 @@ export function createInstallServer({dataDir,onInstalled=()=>{},version='unknown
         }
         if(input.origin!==origin.origin)reject(400,'站点地址必须与当前访问地址一致，请先用正式域名打开安装向导');
         if(typeof input.username!=='string'||! /^[\p{L}\p{N}_.@-]{3,64}$/u.test(input.username))reject(400,'管理员用户名需要 3–64 位文字、数字或 _ . @ -');
-        if(typeof input.password!=='string'||input.password.length<16||input.password.length>256||/[\u0000-\u001f]/.test(input.password))reject(400,'管理员密码需要 16–256 个字符');
+        if(typeof input.password!=='string'||input.password.length<8||input.password.length>256||/[\u0000-\u001f]/.test(input.password))reject(400,'管理员密码需要 8–256 个字符');
         if(input.password!==input.confirmPassword)reject(400,'两次输入的密码不一致');
         // Recheck after awaiting the body: another tab may have completed installation.
         if(installed||existsSync(configPath)||existsSync(path.join(dataDir,'accounts.sqlite')))reject(409,'已有安装配置或数据库，不能重复安装');
@@ -73,9 +73,9 @@ export function createInstallServer({dataDir,onInstalled=()=>{},version='unknown
         installed=true;try{unlinkSync(keyPath);}catch{}
         res.once('finish',()=>onInstalled());return json(res,201,{ok:true,home:'/',admin:'/admin'});
       }
-      const assets={'/install':'install.html','/install.js':'install.js','/style.css':'style.css','/install.css':'install.css','/favicon.svg':'favicon.svg','/couple-cats.png':'couple-cats.png'};
+      const assets={'/install':'install.html','/install.js':'install.js','/style.css':'style.css','/install.css':'install.css','/favicon.svg':'favicon.svg','/couple-cats.png':'couple-cats.png','/couple-cats.webp':'couple-cats.webp'};
       if(req.method==='GET'&&assets[p]) {
-        const file=assets[p],type={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png'}[path.extname(file)];
+        const file=assets[p],type={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'}[path.extname(file)];
         res.writeHead(200,{'Content-Type':type});return res.end(readFileSync(path.join(root,'public',file)));
       }
       if(req.method==='GET'&&/^\/[a-zA-Z0-9_-]*$/.test(p)){res.writeHead(302,{Location:'/install'});return res.end();}

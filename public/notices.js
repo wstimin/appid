@@ -4,9 +4,9 @@
   const tutorial=document.createElement('dialog');tutorial.id='tutorial-dialog';tutorial.className='tutorial-dialog';tutorial.setAttribute('aria-labelledby','tutorial-title');
   tutorial.innerHTML=`<div class="dialog-heading"><div><span class="eyebrow">APP STORE ONLY</span><h2 id="tutorial-title">App Store 登录教程</h2></div><button class="close" data-guide-close aria-label="关闭登录教程">×</button></div>
     <div class="login-entry-guide"><div class="allowed-entry"><span class="store-symbol" aria-hidden="true">A</span><strong>唯一使用入口</strong><span>App Store 商店</span></div><div class="forbidden-entry"><span class="settings-symbol" aria-hidden="true">⚙</span><strong>禁止登录入口</strong><span>系统设置 / iCloud</span></div></div>
-    <div class="account-warning"><strong>请勿登录设备主账户</strong><p>此共享账号仅供 App Store 下载应用。禁止在系统设置、iCloud、“查找”或设备激活页面输入此账号，否则锁机概不负责。</p></div>
-    <ol class="guide-list store-guide-steps"><li><strong>打开 App Store</strong><p>在 iPhone / iPad 上打开蓝色 App Store，点击右上角头像，进入商店账户页。</p></li><li><strong>仅使用商店内的登录入口</strong><p>如果 App Store 内提供退出、登录或切换入口，仅通过该入口使用本站账号与密码。不要退出设备主账户。</p></li><li><strong>需要验证码时，再回到本站取码</strong><p>在 App Store 的验证界面请求短信，回到账号弹窗点击“获取验证码”，复制六位码完成验证。验证码显示后 30 秒自动清除。</p></li><li><strong>完成下载，妥善退出共享账户</strong><p>下载结束后，通过 App Store 内可用的账户入口退出共享账号，切回自己的商店账户。</p></li></ol>
-    <p class="guide-version-note">如果你的系统版本在 App Store 内没有登录或切换入口，请停止操作并联系分享者。不要转到系统设置登录共享账号。</p><div class="dialog-actions"><button class="primary" data-guide-close>我知道了，仅在 App Store 使用</button></div>`;
+    <div class="account-warning"><strong>请勿登录设备主账户</strong><p>此专属账号仅供 App Store 下载应用。禁止在系统设置、iCloud、“查找”或设备激活页面输入此账号，否则锁机概不负责。</p></div>
+    <ol class="guide-list store-guide-steps"><li><strong>打开 App Store</strong><p>在 iPhone / iPad 上打开蓝色 App Store，点击右上角头像，进入商店账户页。</p></li><li><strong>仅使用商店内的登录入口</strong><p>如果 App Store 内提供退出、登录或切换入口，仅通过该入口使用本站账号与密码。不要退出设备主账户。</p></li><li><strong>需要验证码时，再回到本站取码</strong><p>在 App Store 的验证界面请求短信，回到账号弹窗点击“获取验证码”，复制六位码完成验证。验证码显示后 30 秒自动清除。</p></li><li><strong>完成下载，妥善退出专属账户</strong><p>下载结束后，通过 App Store 内可用的账户入口退出专属账号，切回自己的商店账户。</p></li></ol>
+    <p class="guide-version-note">如果你的系统版本在 App Store 内没有登录或切换入口，请停止操作并联系分享者。不要转到系统设置登录专属账号。</p><div class="dialog-actions"><button class="primary" data-guide-close>我知道了，仅在 App Store 使用</button></div>`;
   document.body.append(tutorial);
   for(const button of tutorial.querySelectorAll('[data-guide-close]'))button.addEventListener('click',()=>tutorial.close());
   let popup;
